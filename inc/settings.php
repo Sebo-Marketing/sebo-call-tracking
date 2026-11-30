@@ -37,6 +37,7 @@ function sebo_ct_defaults(): array {
 		'call_value'   => '',
 		'currency'     => 'USD',
 		'secret'       => '',
+		'skip_network' => array(), // Network only: IDs of sites whose calls skip the network properties.
 	);
 }
 
@@ -107,7 +108,7 @@ function sebo_ct_destinations( ?int $blog_id = null ): array {
 	$seen = array();
 	$sets = array(
 		'site'    => sebo_ct_site_settings( $blog_id )['destinations'],
-		'network' => sebo_ct_network_settings()['destinations'],
+		'network' => sebo_ct_uses_network_destinations( $blog_id ) ? sebo_ct_network_settings()['destinations'] : array(),
 	);
 	foreach ( $sets as $scope => $rows ) {
 		foreach ( (array) $rows as $row ) {
@@ -125,6 +126,35 @@ function sebo_ct_destinations( ?int $blog_id = null ): array {
 		}
 	}
 	return $out;
+}
+
+/**
+ * Whether a site's calls also go to the network's properties (multisite).
+ *
+ * On by default. Network Admin > Settings > Call Tracking can switch it off
+ * for chosen sites (an unrelated client hosted on the same network), so their
+ * calls never reach the network owner's roll-up property. Code can decide too:
+ *
+ *     add_filter( 'sebo_ct_use_network_destinations', fn( $use, $blog_id ) => 10 === $blog_id ? false : $use, 10, 2 );
+ *
+ * @param int|null $blog_id Site ID; null for the current site.
+ */
+function sebo_ct_uses_network_destinations( ?int $blog_id = null ): bool {
+	if ( ! is_multisite() ) {
+		return false;
+	}
+	$blog_id = $blog_id ?: get_current_blog_id();
+	$use     = ! in_array( $blog_id, sebo_ct_network_skipped_sites(), true );
+	return (bool) apply_filters( 'sebo_ct_use_network_destinations', $use, $blog_id );
+}
+
+/**
+ * Sites switched off on the network page (not counting the filter).
+ *
+ * @return int[]
+ */
+function sebo_ct_network_skipped_sites(): array {
+	return array_values( array_filter( array_map( 'intval', (array) sebo_ct_network_settings()['skip_network'] ) ) );
 }
 
 /** A money amount from text ("$1,250.00" -> 1250.0), or null if there is none. */

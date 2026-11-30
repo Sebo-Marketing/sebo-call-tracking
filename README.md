@@ -87,6 +87,11 @@ properties only.
 
 **Network properties** (same page) receive every site's calls, whichever URL
 they arrive at: a roll-up. Leave them empty on a network of unrelated clients.
+Every site is ticked under them by default; untick a site that belongs to an
+unrelated client and its calls go to its own properties only. Each site's
+Call Tracking page says whether it uses the network properties and links
+network admins to that list. Code can decide too, with the
+`sebo_ct_use_network_destinations` filter (`$use`, `$blog_id`).
 
 ### One number pool shared by several websites
 

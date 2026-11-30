@@ -92,6 +92,15 @@ function sebo_ct_save_network(): void {
 
 	$settings                 = sebo_ct_network_settings();
 	$settings['destinations'] = sebo_ct_posted_destinations( $settings['destinations'] );
+	// Checkboxes list the sites that USE the network properties; the rest are stored as skipped.
+	$use_ids = array_map( 'intval', (array) wp_unslash( $_POST['sebo_ct_use_network'] ?? array() ) );
+	$skip    = array();
+	foreach ( get_sites( array( 'number' => 500, 'fields' => 'ids' ) ) as $id ) {
+		if ( ! in_array( (int) $id, $use_ids, true ) ) {
+			$skip[] = (int) $id;
+		}
+	}
+	$settings['skip_network'] = $skip;
 	if ( ! empty( $_POST['sebo_ct_new_key'] ) ) {
 		$settings['secret'] = '';
 	}
@@ -228,7 +237,7 @@ function sebo_ct_render_setup( string $scope ): void {
 
 function sebo_ct_render_site_page(): void {
 	$settings = sebo_ct_site_settings();
-	$network  = is_multisite() ? sebo_ct_network_settings()['destinations'] : array();
+	$network  = sebo_ct_uses_network_destinations() ? sebo_ct_network_settings()['destinations'] : array();
 	?>
 	<div class="wrap">
 		<h1>Call Tracking</h1>
@@ -243,8 +252,17 @@ function sebo_ct_render_site_page(): void {
 
 			<h2>GA4 properties for this site</h2>
 			<?php sebo_ct_render_destinations( $settings['destinations'], 'Usually one: this site\'s own GA4 property.' ); ?>
-			<?php if ( $network ) : ?>
-				<p>Every call is also sent to the network's properties: <strong><?php echo esc_html( implode( ', ', wp_list_pluck( $network, 'measurement_id' ) ) ); ?></strong>.</p>
+			<?php if ( is_multisite() ) : ?>
+				<?php
+				$network_link = current_user_can( 'manage_network_options' )
+					? ' <a href="' . esc_url( add_query_arg( 'page', SEBO_CT_PAGE, network_admin_url( 'settings.php' ) ) . '#sebo-ct-sites' ) . '">Change in Network Settings</a>'
+					: ' Only a network administrator can change this.';
+				?>
+				<?php if ( ! sebo_ct_uses_network_destinations() ) : ?>
+					<p><strong>This site's calls are not sent to the network's properties.</strong><?php echo $network_link; // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts above. ?></p>
+				<?php elseif ( $network ) : ?>
+					<p>Every call is also sent to the network's properties: <strong><?php echo esc_html( implode( ', ', wp_list_pluck( $network, 'measurement_id' ) ) ); ?></strong>.<?php echo $network_link; // phpcs:ignore WordPress.Security.EscapeOutput ?></p>
+				<?php endif; ?>
 			<?php endif; ?>
 
 			<table class="form-table" role="presentation">
@@ -296,12 +314,29 @@ function sebo_ct_render_network_page(): void {
 			<div class="notice notice-success is-dismissible"><p>Network settings saved.</p></div>
 		<?php endif; ?>
 		<p>Every site has its own webhook URL (on its <em>Settings &gt; Call Tracking</em>), which is the right choice when sites belong to different clients. The network URL below is for one GoHighLevel workflow covering several sites of the same business: each call goes to the site whose domain the caller last visited.</p>
-		<p><strong>The properties below receive every site's calls</strong>, whichever URL they arrive at. Leave them empty on a network of unrelated clients.</p>
+		<p><strong>The properties below receive the calls of every site ticked under them</strong>, whichever URL the calls arrive at.</p>
 
 		<form method="post" action="<?php echo esc_url( network_admin_url( 'edit.php?action=sebo_ct_save' ) ); ?>">
 			<?php wp_nonce_field( 'sebo_ct_save' ); ?>
 			<h2>GA4 properties that receive every site's calls</h2>
 			<?php sebo_ct_render_destinations( $settings['destinations'], 'For example a roll-up property. Each site\'s own property is set on that site.' ); ?>
+			<h2 id="sebo-ct-sites">Sites that send calls to these properties</h2>
+			<p>On by default for every site, including new ones. Untick a site that belongs to a different client, so its calls go only to its own properties.</p>
+			<?php $skipped = sebo_ct_network_skipped_sites(); ?>
+			<fieldset>
+				<?php foreach ( get_sites( array( 'number' => 500 ) ) as $site ) : ?>
+					<?php
+					$sid      = (int) $site->blog_id;
+					$by_code  = ! in_array( $sid, $skipped, true ) && ! sebo_ct_uses_network_destinations( $sid );
+					$address  = $site->domain . untrailingslashit( $site->path );
+					?>
+					<label style="display:block;margin:0 0 6px">
+						<input type="checkbox" name="sebo_ct_use_network[]" value="<?php echo esc_attr( (string) $sid ); ?>" <?php checked( ! in_array( $sid, $skipped, true ) ); ?>>
+						<?php echo esc_html( sebo_ct_site_label( $sid ) ); ?> <span class="description">(<?php echo esc_html( $address ); ?>)</span>
+						<?php if ( $by_code ) : ?><em>&mdash; switched off in code (<code>sebo_ct_use_network_destinations</code>)</em><?php endif; ?>
+					</label>
+				<?php endforeach; ?>
+			</fieldset>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row">Webhook key</th>
