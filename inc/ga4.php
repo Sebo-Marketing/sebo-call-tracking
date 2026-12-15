@@ -14,12 +14,19 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Build the Measurement Protocol body for one destination.
  *
- * @param array $call Normalized call (see sebo_ct_normalize_call()).
- * @param array $dest A destination from sebo_ct_destinations().
+ * @param array      $call     Normalized call (see sebo_ct_normalize_call()).
+ * @param array      $dest     A destination from sebo_ct_destinations().
+ * @param array|null $sessions Sessions recorded when the call came in, by
+ *                             measurement ID (a qualified lead sent later uses
+ *                             the visit the call came from). Null, or no entry
+ *                             for this property: the visitor's latest session.
+ * @param array      $more     Extra event parameters.
  * @return array{body: array, session: ?array}
  */
-function sebo_ct_ga4_body( array $call, array $dest, string $event_name ): array {
-	$session = sebo_ct_find_session( $call['client_id'], $dest['measurement_id'] );
+function sebo_ct_ga4_body( array $call, array $dest, string $event_name, ?array $sessions = null, array $more = array() ): array {
+	$session = ( null !== $sessions && array_key_exists( $dest['measurement_id'], $sessions ) )
+		? $sessions[ $dest['measurement_id'] ]
+		: sebo_ct_find_session( $call['client_id'], $dest['measurement_id'] );
 
 	$params = array(
 		// GA4 drops events with no engagement time from some reports.
@@ -44,7 +51,7 @@ function sebo_ct_ga4_body( array $call, array $dest, string $event_name ): array
 		'call_landing_page' => $call['landing_page'],
 		'tracking_number'   => $call['tracking_number'],
 		'gclid'             => $call['gclid'],
-	);
+	) + $more;
 	foreach ( $extra as $key => $value ) {
 		if ( '' !== $value ) {
 			// GA4 truncates parameter values at 100 characters.

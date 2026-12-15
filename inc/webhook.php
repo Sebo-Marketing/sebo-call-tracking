@@ -225,22 +225,72 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 		return $log( 'no-destination', array( 'host' => $call['host'] ) );
 	}
 
-	$event_name = $blog_id ? sebo_ct_site_settings( $blog_id )['event_name'] : 'phone_call';
-	$event_name = preg_match( '/^[A-Za-z][A-Za-z0-9_]{0,39}$/', (string) $event_name ) ? $event_name : 'phone_call';
+	$site       = $blog_id ? sebo_ct_site_settings( $blog_id ) : sebo_ct_defaults();
+	$mode       = $blog_id ? sebo_ct_mode( $blog_id ) : 'every';
+	$event_name = sebo_ct_event_name( $site['event_name'], 'phone_call' );
 
-	// The call's value: the workflow's "value" item, else the site's setting.
-	$site = $blog_id ? sebo_ct_site_settings( $blog_id ) : sebo_ct_defaults();
-	if ( null === $call['value'] ) {
-		$call['value'] = sebo_ct_parse_value( $site['call_value'] );
+	// The visit each property will credit, recorded now: a qualified lead is
+	// sent later, and must land in the visit the call came from, even if the
+	// caller has come back to the site since.
+	$sessions = array();
+	foreach ( $destinations as $dest ) {
+		$sessions[ $dest['measurement_id'] ] = sebo_ct_find_session( $call['client_id'], $dest['measurement_id'] );
 	}
-	if ( null !== $call['value'] && '' === $call['currency'] ) {
-		$call['currency'] = sebo_ct_parse_currency( $site['currency'] ) ?: 'USD';
+	$held = array(
+		'event'        => $event_name,
+		'source'       => $call['source'],
+		'landing_page' => $call['landing_page'],
+		'call'         => $call,
+		'sessions'     => $sessions,
+	);
+
+	if ( ! $validate ) {
+		set_site_transient( $dedupe, 1, 2 * MINUTE_IN_SECONDS );
 	}
 
+	// Only qualified leads count: keep the call until GHL says it qualified.
+	if ( 'qualified' === $mode ) {
+		$held['event'] = sebo_ct_event_name( $site['qualified_event'], 'qualified_lead' );
+		return $log( 'held', $held );
+	}
+
+	// The value goes with the event that counts: every call in "every" mode,
+	// qualified leads otherwise.
+	if ( 'every' === $mode ) {
+		if ( null === $call['value'] ) {
+			$call['value'] = sebo_ct_parse_value( $site['call_value'] );
+		}
+		if ( null !== $call['value'] && '' === $call['currency'] ) {
+			$call['currency'] = sebo_ct_parse_currency( $site['currency'] ) ?: 'USD';
+		}
+	} else {
+		$call['value'] = null;
+	}
+
+	$sent = sebo_ct_send_all( $call, $destinations, $event_name, $sessions, array(), $validate );
+
+	return $log(
+		$sent['ok'] ? 'sent' : 'error',
+		array_merge(
+			$held,
+			array(
+				'value'   => null === $call['value'] ? null : $call['value'] . ' ' . $call['currency'],
+				'results' => $sent['results'],
+			)
+		)
+	);
+}
+
+/**
+ * Send one event to each destination.
+ *
+ * @return array{ok: bool, results: array}
+ */
+function sebo_ct_send_all( array $call, array $destinations, string $event_name, ?array $sessions, array $more, bool $validate ): array {
 	$results = array();
 	$all_ok  = true;
 	foreach ( $destinations as $dest ) {
-		$built  = sebo_ct_ga4_body( $call, $dest, $event_name );
+		$built  = sebo_ct_ga4_body( $call, $dest, $event_name, $sessions, $more );
 		$sent   = sebo_ct_ga4_send( $dest, $built['body'], $validate );
 		$all_ok = $all_ok && $sent['ok'];
 
@@ -253,20 +303,9 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 			'messages'       => $sent['messages'],
 		);
 	}
-
-	if ( ! $validate ) {
-		set_site_transient( $dedupe, 1, 2 * MINUTE_IN_SECONDS );
-	}
-
-	return $log(
-		$all_ok ? 'sent' : 'error',
-		array(
-			'event'        => $event_name,
-			'value'        => null === $call['value'] ? null : $call['value'] . ' ' . $call['currency'],
-			'source'       => $call['source'],
-			'landing_page' => $call['landing_page'],
-			'results'      => $results,
-		)
+	return array(
+		'ok'      => $all_ok,
+		'results' => $results,
 	);
 }
 
@@ -281,5 +320,8 @@ function sebo_ct_rest_call( WP_REST_Request $request ): WP_REST_Response {
 
 	$validate = (bool) $request->get_param( 'validate' );
 	$blog_id  = 'site' === sebo_ct_key_scope( $request ) ? get_current_blog_id() : null;
-	return new WP_REST_Response( sebo_ct_process_call( $payload, $validate, $blog_id ), 200 );
+	$result   = sebo_ct_process_call( $payload, $validate, $blog_id );
+	// GHL only needs the outcome, not the visit kept for a qualified lead.
+	unset( $result['call'], $result['sessions'] );
+	return new WP_REST_Response( $result, 200 );
 }

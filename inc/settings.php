@@ -11,9 +11,15 @@
  *                 when the caller last visited one of this site's domains.
  *                 For a number pool shared by several websites: each site's
  *                 webhook gets every call, and each keeps only its own.
- *   event_name    GA4 event name, default phone_call.
- *   call_value    Value sent with every call (blank: none), and currency, default USD.
- *                 A GHL Custom Data item "value" (and "currency") overrides them.
+ *   mode          What reaches GA4: 'every' (every call, as it comes in; the
+ *                 default), 'qualified' (only qualified leads: calls are held
+ *                 until GHL reports the contact as qualified), or 'both'.
+ *   event_name    GA4 event for every call, default phone_call.
+ *   qualified_event GA4 event for a qualified lead, default qualified_lead.
+ *   call_value    Value (blank: none) and currency, default USD, sent with the
+ *                 event that counts: every call in 'every' mode, qualified
+ *                 leads otherwise. A GHL Custom Data item "value" (and
+ *                 "currency") overrides them.
  *
  * Network settings (Network Admin > Settings > Call Tracking), multisite only:
  *   destinations  Properties that receive every site's calls (a roll-up).
@@ -30,14 +36,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 function sebo_ct_defaults(): array {
 	return array(
-		'destinations' => array(),
-		'hostnames'    => '',
-		'own_only'     => '',
-		'event_name'   => 'phone_call',
-		'call_value'   => '',
-		'currency'     => 'USD',
-		'secret'       => '',
-		'skip_network' => array(), // Network only: IDs of sites whose calls skip the network properties.
+		'destinations'    => array(),
+		'hostnames'       => '',
+		'own_only'        => '',
+		'mode'            => 'every',
+		'event_name'      => 'phone_call',
+		'qualified_event' => 'qualified_lead',
+		'call_value'      => '',
+		'currency'        => 'USD',
+		'secret'          => '',
+		'skip_network'    => array(), // Network only: IDs of sites whose calls skip the network properties.
 	);
 }
 
@@ -84,10 +92,10 @@ function sebo_ct_webhook_secret( string $scope = 'site' ): string {
  * The URL to paste into a GHL workflow's Webhook action: this site's own, or
  * on a multisite the network's (on the main site, routed from there).
  */
-function sebo_ct_webhook_url( string $scope = 'site' ): string {
+function sebo_ct_webhook_url( string $scope = 'site', string $route = 'call' ): string {
 	$base = ( 'network' === $scope && is_multisite() )
-		? get_rest_url( get_main_site_id(), SEBO_CT_NS . '/call' )
-		: rest_url( SEBO_CT_NS . '/call' );
+		? get_rest_url( get_main_site_id(), SEBO_CT_NS . '/' . $route )
+		: rest_url( SEBO_CT_NS . '/' . $route );
 	return add_query_arg( 'key', sebo_ct_webhook_secret( $scope ), $base );
 }
 
@@ -155,6 +163,18 @@ function sebo_ct_uses_network_destinations( ?int $blog_id = null ): bool {
  */
 function sebo_ct_network_skipped_sites(): array {
 	return array_values( array_filter( array_map( 'intval', (array) sebo_ct_network_settings()['skip_network'] ) ) );
+}
+
+/** A site's mode: 'every', 'qualified' or 'both'. */
+function sebo_ct_mode( ?int $blog_id = null ): string {
+	$mode = (string) sebo_ct_site_settings( $blog_id )['mode'];
+	return in_array( $mode, array( 'every', 'qualified', 'both' ), true ) ? $mode : 'every';
+}
+
+/** A GA4 event name, or the fallback when it is not a valid one. */
+function sebo_ct_event_name( $name, string $fallback ): string {
+	$name = (string) $name;
+	return preg_match( '/^[A-Za-z][A-Za-z0-9_]{0,39}$/', $name ) ? $name : $fallback;
 }
 
 /** A money amount from text ("$1,250.00" -> 1250.0), or null if there is none. */

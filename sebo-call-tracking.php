@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name:       Sebo Call Tracking
- * Description:       Sends GoHighLevel number-pool calls to GA4 as a phone_call event, tied to the caller's website session, so GA4 and Google Ads credit the right source.
- * Version:           1.3.2
+ * Description:       Sends GoHighLevel number-pool calls to GA4 as a phone_call event, or only the leads that qualify as qualified_lead, tied to the caller's website session, so GA4 and Google Ads credit the right source.
+ * Version:           1.4.0
  * Plugin URI:        https://github.com/Sebo-Marketing/sebo-call-tracking
  * Requires at least: 6.4
  * Requires PHP:      8.1
@@ -37,6 +37,13 @@
  * 5. Multisite: one GHL workflow can post to the network. The call is routed
  *    to a site by the hostname of the page the caller last visited, and
  *    network-wide destinations (a roll-up property) receive every call.
+ *
+ * 6. Qualified leads (1.4.0). Whether a call was a real lead is known only
+ *    after someone (or the lead labeler) has heard it, when the visit is long
+ *    over. So a site can hold each call, with the visit it came from, and
+ *    send qualified_lead when GHL reports the contact as qualified (a second
+ *    workflow, posting to /qualified), dated back to the call so the visit
+ *    and the ad click still get the credit. See inc/qualified.php.
  * ---------------------------------------------------------------------------
  *
  * @package SeboCallTracking
@@ -48,7 +55,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const SEBO_CT_VERSION = '1.3.2';
+const SEBO_CT_VERSION = '1.4.0';
 const SEBO_CT_FILE    = __FILE__;
 const SEBO_CT_DIR     = __DIR__;
 
@@ -61,7 +68,7 @@ const SEBO_CT_NS = 'sebo-call-tracking/v1';
 /** Database schema version; bump when inc/install.php changes. */
 const SEBO_CT_DB_VERSION = '1';
 
-foreach ( array( 'install', 'settings', 'sessions', 'ga4', 'webhook', 'admin' ) as $sebo_ct_module ) {
+foreach ( array( 'install', 'settings', 'sessions', 'ga4', 'webhook', 'qualified', 'admin' ) as $sebo_ct_module ) {
 	require_once SEBO_CT_DIR . '/inc/' . $sebo_ct_module . '.php';
 }
 unset( $sebo_ct_module );
