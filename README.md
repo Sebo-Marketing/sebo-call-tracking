@@ -81,9 +81,9 @@ each one, then checks that Google credited it. GA4 gets its events as before.
   and the log's Google Ads column says how each went. A repeat is never counted twice.
 - Conversions appear in Google Ads 6 hours or more after the call.
 
-**Only one primary conversion should count a call.** When this is on, make the
-GA4 import of `phone_call` or `qualified_lead`, and CallRail's own uploads, secondary or
-turn them off.
+**Only one primary conversion should count a call or form.** When this is on, make
+any other conversion that counts the same ones secondary, such as a GA4 import of
+`phone_call` or `qualified_lead`.
 
 ## Which calls count
 
@@ -218,12 +218,15 @@ debug endpoint; `--contact=<GHL contact ID>` runs a logged call through it, and
      | Call status | `call_status` |
      | Lead type (qualified leads) | `lead_type` |
 5. **Google Ads** ([directly](#google-ads-directly)):
-   - Use a conversion whose source is *Import from clicks*. CallRail's *First Time
-     Phone Call* is one, and keeps its history. Count must be *Every*, or some
-     iPhone clicks are refused.
+   - In Google Ads, create a new conversion action: Goals > Conversions > New
+     conversion action > Import > CRMs, files, or other data sources > Track
+     conversions from clicks. Name it *Qualified Lead* (calls and forms) or *Phone
+     Call*, after what the site counts. Set Count to *Every*, or some iPhone clicks
+     are refused; the plugin already leaves out duplicates.
    - In the Sebo Client Hub, Data setup > Ads conversions, choose the account and
-     that conversion, and copy the key into Settings > Call Tracking > Google Ads.
-   - Make it primary, and anything else that counts the same calls secondary.
+     the new conversion, and copy the key into Settings > Call Tracking > Google Ads.
+   - Make it primary, and any other conversion that counts the same calls or forms
+     secondary.
 
    Without the Hub, import from GA4 instead: Goals > Conversions > New conversion
    action > Import > Google Analytics 4 properties > Web > `phone_call` (or

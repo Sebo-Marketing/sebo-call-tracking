@@ -339,10 +339,10 @@ function sebo_ct_render_setup( string $scope ): void {
 			<?php if ( $site ) : ?>
 			send conversions straight to Google Ads, without importing them from GA4.
 			<ol style="list-style:lower-alpha;margin:8px 0 0 20px">
-				<li>In Google Ads, use a conversion whose source is <em>Import from clicks</em>. CallRail's <em>First Time Phone Call</em> is one, and keeps its history. To make a new one: Goals &gt; Conversions &gt; New conversion action &gt; Import &gt; CRMs, files, or other data sources &gt; Track conversions from clicks. Set Count to <em>Every</em>: some iPhone clicks are refused otherwise.</li>
-				<li>In the <a href="<?php echo esc_url( sebo_ct_hub_url() . '/data/ads-conversions' ); ?>" target="_blank" rel="noopener">Sebo Client Hub</a>, Data setup &gt; Ads conversions, choose the Google Ads account and that conversion. It shows a key once.</li>
+				<li>In Google Ads, create a new conversion action: Goals &gt; Conversions &gt; New conversion action &gt; Import &gt; CRMs, files, or other data sources &gt; Track conversions from clicks. <span data-ct-for="every length first">Name it <em>Phone Call</em>, with the category Phone call lead.</span><span data-ct-for="qualified">Name it <em>Qualified Lead</em>, with the category Qualified lead. It covers both calls and forms.</span> Set Count to <em>Every</em>: some iPhone clicks are refused otherwise, and the plugin already leaves out duplicates.</li>
+				<li>In the <a href="<?php echo esc_url( sebo_ct_hub_url() . '/data/ads-conversions' ); ?>" target="_blank" rel="noopener">Sebo Client Hub</a>, Data setup &gt; Ads conversions, choose the Google Ads account and the new conversion. It shows a key once.</li>
 				<li>Paste the key under <a href="#sebo-ct-ads">Google Ads</a> above and save.</li>
-				<li>In Google Ads, make that conversion primary. If <span data-ct-for="every length first"><code>phone_call</code></span><span data-ct-for="qualified"><code>qualified_lead</code> or <code>phone_call</code></span> is also imported from GA4, or CallRail still uploads calls, make those secondary, so nothing counts twice.</li>
+				<li>In Google Ads, make the new conversion primary, and any other conversion that counts the same <span data-ct-for="every length first">calls</span><span data-ct-for="qualified">calls or forms</span> secondary, so nothing counts twice.</li>
 			</ol>
 			<?php else : ?>
 			set on each site, under its own Settings &gt; Call Tracking.
