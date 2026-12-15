@@ -15,6 +15,11 @@ $GLOBALS['options']    = array();
 $GLOBALS['transients'] = array();
 $GLOBALS['sent']       = array();
 function add_action( ...$a ): void {}
+function add_filter( ...$a ): void {}
+$GLOBALS['entry_meta'] = array();
+function gform_get_meta( $id, $k ) { return $GLOBALS['entry_meta'][ $id ][ $k ] ?? false; }
+function gform_update_meta( $id, $k, $v ): void { $GLOBALS['entry_meta'][ $id ][ $k ] = $v; }
+class GFAPI { public static function get_field( $form, $id ) { return $form['fields'][ $id ] ?? false; } }
 function register_rest_route( ...$a ): void {}
 function register_activation_hook( ...$a ): void {}
 function is_multisite(): bool { return false; }
@@ -31,25 +36,41 @@ function wp_json_encode( $v, $f = 0 ) { return json_encode( $v, $f ); }
 function home_url( $p = '' ): string { return 'https://example.com' . $p; }
 function add_query_arg( $args, $url ): string { return $url . '?' . http_build_query( $args ); }
 function is_wp_error( $v ): bool { return false; }
-function wp_remote_post( $url, $args ) { $GLOBALS['sent'][] = json_decode( $args['body'], true ); return array( 'code' => 204 ); }
+$GLOBALS['hub']      = array();
+$GLOBALS['hub_says'] = array( 'code' => 202, 'body' => '{"status":"queued"}' );
+$GLOBALS['cron']     = array();
+function wp_salt( $s ): string { return 'salt'; }
+function wp_schedule_single_event( $when, $hook, $args ): void { $GLOBALS['cron'][] = array( $when, $args ); }
+function wp_remote_post( $url, $args ) {
+	if ( str_contains( $url, '/api/ads-conversions' ) ) {
+		$GLOBALS['hub'][] = array( 'url' => $url, 'auth' => $args['headers']['Authorization'], 'body' => json_decode( $args['body'], true ) );
+		return $GLOBALS['hub_says'];
+	}
+ $GLOBALS['sent'][] = json_decode( $args['body'], true ); return array( 'code' => 204 ); }
 function wp_remote_retrieve_response_code( $r ): int { return $r['code']; }
-function wp_remote_retrieve_body( $r ): string { return ''; }
+function wp_remote_retrieve_body( $r ): string { return $r['body'] ?? ''; }
 
 class Fake_DB {
 	public $base_prefix = 'wp_';
 	public array $log   = array();
 	public array $sessions = array(); // client_id => session_id
 	public function prepare( $sql, ...$args ) { return array( $sql, $args ); }
-	public function insert( $table, $row ) { $row['id'] = count( $this->log ) + 1; $this->log[] = $row; }
+	public int $insert_id = 0;
+	public function insert( $table, $row ) { $row['id'] = $this->insert_id = count( $this->log ) + 1; $this->log[] = $row; }
+	public function update( $table, $data, $where ) { $this->log[ $where['id'] - 1 ] = $data + $this->log[ $where['id'] - 1 ]; }
 	public function get_row( $q, $mode = null ) {
 		[ $sql, $args ] = $q;
+		if ( str_contains( $sql, 'WHERE id = ' ) ) {
+			return $this->log[ $args[0] - 1 ] ?? null;
+		}
 		if ( str_contains( $sql, 'sebo_ct_sessions' ) ) {
 			return isset( $this->sessions[ $args[0] ] ) ? array( 'session_id' => $this->sessions[ $args[0] ], 'seen_at' => '2026-12-14 10:00:00' ) : null;
 		}
-		// First call since the cutoff ($args[2]), else the first on record.
-		$rows   = array_filter( $this->log, static fn( $r ) => $r['blog_id'] === $args[0] && $r['contact_id'] === $args[1] && in_array( $r['status'], array( 'held', 'sent', 'not-counted' ), true ) );
-		$recent = array_filter( $rows, static fn( $r ) => $r['created_at'] >= $args[2] );
-		return array_values( $recent ?: $rows )[0] ?? null;
+		return null;
+	}
+	public function get_results( $q, $mode = null ) { // A contact's calls and forms.
+		$args = $q[1];
+		return array_values( array_filter( $this->log, static fn( $r ) => $r['blog_id'] === $args[0] && $r['contact_id'] === $args[1] && in_array( $r['status'], array( 'held', 'sent', 'not-counted', 'form-held' ), true ) ) );
 	}
 	public array $callers = array();
 	public function query( $q ) { // INSERT IGNORE into the callers table.
@@ -79,8 +100,10 @@ require __DIR__ . '/../inc/install.php';
 require __DIR__ . '/../inc/settings.php';
 require __DIR__ . '/../inc/sessions.php';
 require __DIR__ . '/../inc/ga4.php';
+require __DIR__ . '/../inc/ads.php';
 require __DIR__ . '/../inc/webhook.php';
 require __DIR__ . '/../inc/qualified.php';
+require __DIR__ . '/../inc/forms.php';
 
 $n = 0;
 function t( string $name, bool $ok ): void {
@@ -99,7 +122,7 @@ function settings( array $s ): void {
 function call( string $contact, string $cid ): array {
 	return array(
 		'contact_id' => $contact,
-		'contact'    => array( 'lastAttributionSource' => array( 'gaClientId' => "GA1.1.$cid", 'url' => 'https://example.com/chapter-7/?gclid=G1', 'utmSource' => 'google', 'gclid' => 'G1' ) ),
+		'contact'    => array( 'lastAttributionSource' => array( 'gaClientId' => "GA1.1.$cid", 'url' => 'https://example.com/chapter-7/?gclid=Gclick1', 'utmSource' => 'google', 'gclid' => 'Gclick1' ) ),
 	);
 }
 $db = $GLOBALS['wpdb'];
@@ -132,7 +155,7 @@ t( 'qualified: client ID from the call', '222222222.1765700000' === $body['clien
 t( 'qualified: session of the call, not the later visit', 1765700002 === $ev['params']['session_id'] );
 t( 'qualified: dated to the call', (int) ( $held_time * 1000000 ) === $body['timestamp_micros'] );
 t( 'qualified: value', 250.0 === (float) $ev['params']['value'] && 'USD' === $ev['params']['currency'] );
-t( 'qualified: lead type call', 'call' === $ev['params']['lead_type'] && 'G1' === $ev['params']['gclid'] && 'google' === $ev['params']['call_source'] );
+t( 'qualified: lead type call', 'call' === $ev['params']['lead_type'] && 'Gclick1' === $ev['params']['gclid'] && 'google' === $ev['params']['call_source'] );
 // Tag added again: once per contact.
 $GLOBALS['transients'] = array();
 $r = sebo_ct_process_qualified( array( 'contact_id' => 'c2' ), false, 1 );
@@ -322,5 +345,176 @@ $GLOBALS['site_options'] = array();
 // The caller's number never leaves the site.
 [ , , $body ] = $run( array(), array( 'call_from' => '+18015551234', 'call_to_tracking_number' => '+18725550100' ) );
 t( 'caller number not sent; tracking number is', ! str_contains( json_encode( $body ), '8015551234' ) && '+18725550100' === $body['events'][0]['params']['tracking_number'] );
+
+// --- Google Ads, sent directly (1.5.0).
+t( 'ads: nothing sent without a key', array() === $GLOBALS['hub'] );
+$key = 'sebo_ads_' . str_repeat( 'k', 43 );
+$ads = static function ( array $s, array $payload, string $do = 'call', bool $validate = false ) use ( $key ): array {
+	settings( $s + array( 'ads_key' => $key ) );
+	$GLOBALS['hub'] = $GLOBALS['cron'] = array();
+	$r = 'call' === $do ? sebo_ct_process_call( $payload, $validate ) : sebo_ct_process_qualified( $payload, $validate, 1 );
+	return array( $r, $GLOBALS['hub'][0] ?? null, count( $GLOBALS['hub'] ) );
+};
+[ $r, $hub ] = $ads( array(), array( 'customData' => array( 'call_duration' => '86', 'call_status' => 'completed', 'call_start_time' => 'x1' ), 'email' => 'jane@example.com', 'phone' => '+18015551234' ) + call( 'A1', '811111111.1765700000' ) );
+t( 'ads: a counted call goes to both', 'sent' === $r['status'] && 1 === count( $GLOBALS['sent'] ) && 'queued' === $r['ads']['status'] && "Bearer $key" === $hub['auth'] );
+t( 'ads: only the click, time and value', array( 'id', 'kind', 'click_type', 'click_id', 'at', 'value_cents', 'currency' ) === array_keys( $hub['body'] ) && 25000 === $hub['body']['value_cents'] && 'phone' === $hub['body']['kind'] );
+t( 'ads: dated to the start of the call', abs( strtotime( $hub['body']['at'] ) - ( time() - 86 ) ) < 3 );
+t( 'ads: the ID gives nothing away', 1 === preg_match( '/^[a-f0-9]{64}$/', $hub['body']['id'] ) && ! str_contains( json_encode( $hub ), 'A1"' ) && ! str_contains( json_encode( $hub ), 'jane' ) );
+$id1 = $hub['body']['id'];
+[ , $hub ] = $ads( array(), array( 'customData' => array( 'call_start_time' => 'x1' ) ) + call( 'A1', '811111111.1765700000' ) );
+t( 'ads: the same call again has the same ID', $id1 === $hub['body']['id'] );
+[ , $hub ] = $ads( array(), array( 'customData' => array( 'call_start_time' => 'x2' ) ) + call( 'A1', '811111111.1765700000' ) );
+t( 'ads: another call has its own', $id1 !== $hub['body']['id'] );
+[ $r, $hub ] = $ads( array( 'count' => 'length' ), array( 'customData' => array( 'call_duration' => '5' ) ) + call( 'A2', '811111111.1765700000' ) );
+t( 'ads: a short call goes to GA4 only', 1 === count( $GLOBALS['sent'] ) && null === $hub && ! isset( $r['ads'] ) );
+$db->callers = array();
+$ads( array( 'count' => 'first' ), call( 'A3', '811111111.1765700000' ) );
+[ , $hub ] = $ads( array( 'count' => 'first' ), call( 'A3', '811111111.1765700000' ) );
+t( 'ads: a repeat caller is not sent', null === $hub );
+
+// Which click.
+$visit = static fn( string $query, array $more = array() ) => array( 'url' => "https://example.com/?$query" ) + $more;
+t( 'click: gclid field', array( 'type' => 'gclid', 'id' => 'G123' ) === sebo_ct_ad_click( $visit( '', array( 'gclid' => 'G123' ) ), array() ) );
+t( 'click: from the address', array( 'type' => 'wbraid', 'id' => 'Cl_w-1' ) === sebo_ct_ad_click( $visit( 'a=1&wbraid=Cl_w-1' ), array() ) );
+t( 'click: gclid wins over gbraid', 'gclid' === sebo_ct_ad_click( $visit( 'gbraid=0AAA&gclid=G123' ), array() )['type'] );
+t( 'click: first visit when the latest had no ad', 'Gold1' === sebo_ct_ad_click( $visit( '' ), $visit( 'gclid=Gold1' ) )['id'] );
+t( 'click: latest ad wins', 'Gnew1' === sebo_ct_ad_click( $visit( 'gclid=Gnew1' ), $visit( 'gclid=Gold1' ) )['id'] );
+t( 'click: none, or not one', array() === sebo_ct_ad_click( array(), array() ) && array() === sebo_ct_ad_click( $visit( 'gclid=a%40b.com&gclid[]=x' ), array( 'gclid' => array( 'x' ) ) ) );
+[ $r, $hub ] = $ads( array(), array( 'contact_id' => 'A4', 'contact' => array( 'lastAttributionSource' => array( 'gaClientId' => 'GA1.1.811111111.1765700000', 'url' => 'https://example.com/' ) ) ) );
+t( 'ads: no ad click, GA4 only', 'sent' === $r['status'] && null === $hub );
+
+// No Analytics visit, but an ad click.
+$blocked = static fn( string $c ) => array( 'contact_id' => $c, 'contact' => array( 'lastAttributionSource' => array( 'url' => 'https://example.com/?gclid=Gblock1' ) ) );
+[ $r, $hub ] = $ads( array(), $blocked( 'A5' ) );
+t( 'ads: no visit, still sent to Google Ads', 'sent' === $r['status'] && array() === $GLOBALS['sent'] && 'Gblock1' === $hub['body']['click_id'] );
+settings( array() );
+t( 'no key: no visit is as before', 'no-visit' === sebo_ct_process_call( $blocked( 'A6' ) )['status'] );
+[ $r, $hub ] = $ads( array( 'count' => 'qualified' ), $blocked( 'A7' ) );
+t( 'ads: no visit, held until qualified', 'held' === $r['status'] && null === $hub );
+[ $r, $hub ] = $ads( array( 'count' => 'qualified' ), array( 'contact_id' => 'A7' ), 'qualify' );
+t( 'ads: then sent', 'qualified' === $r['status'] && array() === $GLOBALS['sent'] && 'Gblock1' === $hub['body']['click_id'] );
+[ $r, $hub ] = $ads( array( 'own_only' => '1' ), array( 'contact' => array( 'lastAttributionSource' => array( 'url' => 'https://other.com/?gclid=Gother' ) ) ) + array( 'contact_id' => 'A8' ) );
+settings( array( 'own_only' => '1', 'ads_key' => $key ) );
+$GLOBALS['hub'] = array();
+$r = sebo_ct_process_call( array( 'contact_id' => 'A8', 'contact' => array( 'lastAttributionSource' => array( 'url' => 'https://other.com/?gclid=Gother' ) ) ), false, 1 );
+t( 'ads: another site\'s visitor is not sent', 'other-site' === $r['status'] && array() === $GLOBALS['hub'] );
+
+// A lead qualified ten days later: GA4 gets it undated, Google Ads at the call's time.
+$ads( array( 'count' => 'qualified', 'send_others' => '' ), call( 'A9', '811111112.1765700000' ) );
+$i = array_key_last( $db->log );
+$d = json_decode( $db->log[ $i ]['detail'], true );
+$d['call']['time'] -= 10 * 86400;
+$db->log[ $i ]['detail']     = json_encode( $d );
+$db->log[ $i ]['created_at'] = gmdate( 'Y-m-d H:i:s', (int) $d['call']['time'] );
+[ $r, $hub ] = $ads( array( 'count' => 'qualified' ), array( 'contact_id' => 'A9' ), 'qualify' );
+t( 'ads: late lead keeps the call\'s time', true === $r['late'] && (int) $d['call']['time'] === strtotime( $hub['body']['at'] ) && 'phone' === $hub['body']['kind'] && 25000 === $hub['body']['value_cents'] );
+[ $r, $hub ] = $ads( array( 'count' => 'qualified' ), call( 'A10', '811111113.1765700000' ), 'qualify' );
+t( 'ads: a form lead', 'web' === $hub['body']['kind'] );
+// Held by 1.4.1, with only a gclid.
+$ads( array( 'count' => 'qualified', 'send_others' => '' ), call( 'A11', '811111114.1765700000' ) );
+$i = array_key_last( $db->log );
+$d = json_decode( $db->log[ $i ]['detail'], true );
+unset( $d['call']['click'] );
+$d['call']['gclid'] = 'Gheld1';
+$db->log[ $i ]['detail'] = json_encode( $d );
+[ , $hub ] = $ads( array( 'count' => 'qualified' ), array( 'contact_id' => 'A11' ), 'qualify' );
+t( 'ads: a call held before the update', 'Gheld1' === $hub['body']['click_id'] );
+
+// A test records nothing, and the Hub being down loses nothing.
+$GLOBALS['hub_says'] = array( 'code' => 200, 'body' => '{"status":"valid"}' );
+[ $r, $hub ] = $ads( array(), call( 'A12', '811111115.1765700000' ), 'call', true );
+t( 'ads: a test is marked as one', true === $hub['body']['test'] && 'valid' === $r['ads']['status'] );
+$GLOBALS['hub_says'] = array( 'code' => 502, 'body' => '' );
+[ $r ] = $ads( array(), call( 'A13', '811111116.1765700000' ) );
+t( 'ads: Hub down, GA4 still sent, retry booked', 'sent' === $r['status'] && 'retry' === $r['ads']['status'] && 1 === count( $GLOBALS['cron'] ) );
+[ , $args ] = $GLOBALS['cron'][0];
+sebo_ct_ads_retry( ...$args );
+t( 'ads: still down, booked again, later', 2 === count( $GLOBALS['cron'] ) && 1 === $GLOBALS['cron'][1][1][2] );
+$GLOBALS['hub_says'] = array( 'code' => 202, 'body' => '{"status":"queued"}' );
+sebo_ct_ads_retry( ...$GLOBALS['cron'][1][1] );
+$d = json_decode( $db->log[ $args[0] - 1 ]['detail'], true );
+t( 'ads: back up, sent, same ID, logged', array( 'status' => 'queued' ) === $d['ads'] && 2 === count( $GLOBALS['cron'] ) && $GLOBALS['hub'][0]['body']['id'] === $GLOBALS['hub'][2]['body']['id'] );
+$n_hub = count( $GLOBALS['hub'] );
+sebo_ct_ads_retry( ...$args );
+t( 'ads: a stray retry sends nothing', $n_hub === count( $GLOBALS['hub'] ) );
+$GLOBALS['hub_says'] = array( 'code' => 400, 'body' => '{"status":"invalid","message":"at is in the future."}' );
+[ $r ] = $ads( array(), call( 'A14', '811111117.1765700000' ) );
+t( 'ads: an invalid report is not retried', 'error' === $r['ads']['status'] && array() === $GLOBALS['cron'] );
+
+
+// --- Website forms (1.5.0).
+$GLOBALS['hub_says'] = array( 'code' => 202, 'body' => '{"status":"queued"}' );
+$entry_id = 0;
+$form = static function ( string $contact, int $ago, array $more = array(), array $site = array() ) use ( &$entry_id, $key ): ?array {
+	$n = count( $GLOBALS['wpdb']->log );
+	settings( $site + array( 'count' => 'qualified', 'send_others' => '', 'ads_key' => $key ) );
+	$entry_id++;
+	if ( '' !== $contact ) {
+		gform_update_meta( $entry_id, 'ghl_contact_id', $contact );
+	}
+	$entry = $more + array( 'id' => $entry_id, 'date_created' => gmdate( 'Y-m-d H:i:s', time() - $ago ), '1' => 'Jane', '3' => 'jane@example.com', '4' => '(801) 555-1234', 'source_url' => 'https://example.com/contact/?email=jane@example.com', 'sebo_landing_page' => 'https://example.com/chapter-7/?gclid=Gform01&x=1', 'sebo_ga_client_id' => '911111111.1765700000', 'sebo_utm_source' => 'google', 'sebo_utm_medium' => 'cpc', 'sebo_gclid' => 'Gform01' );
+	sebo_ct_note_form( array(), $entry, array( 'id' => 1 ) );
+	sebo_ct_note_form( array(), $entry, array( 'id' => 1 ) ); // A second feed.
+	return count( $GLOBALS['wpdb']->log ) > $n ? end( $GLOBALS['wpdb']->log ) + array( 'new' => count( $GLOBALS['wpdb']->log ) - $n ) : null;
+};
+$age = static function ( int $ago ) use ( $db ): void { // The last row, that long ago.
+	$i = array_key_last( $db->log );
+	$d = json_decode( $db->log[ $i ]['detail'], true );
+	$d['call']['time'] = (float) ( time() - $ago );
+	$db->log[ $i ]['detail'] = json_encode( $d );
+};
+$held      = array( 'count' => 'qualified', 'send_others' => '' );
+$qualify   = static fn( string $c ): array => $ads( $held, array( 'contact_id' => $c ), 'qualify' );
+$db->sessions['911111111.1765700000'] = '1765700091';
+$db->sessions['922222222.1765700000'] = '1765700092';
+
+$row = $form( 'W1', 3600 );
+t( 'form: held once, even with two feeds', 'form-held' === $row['status'] && 1 === $row['new'] && 'W1' === $row['contact_id'] );
+t( 'form: nothing the person typed is kept', ! preg_match( '/jane|555|1234"|email=/i', json_encode( $row ) ) );
+$db->sessions['911111111.1765700000'] = '1765799991'; // Back on the site later.
+[ $r, $hub ] = $qualify( 'W1' );
+$ev = $GLOBALS['sent'][0]['events'][0];
+t( 'form: qualified, to GA4 in its own visit', 'qualified' === $r['status'] && 'form' === $ev['params']['lead_type'] && 1765700091 === $ev['params']['session_id'] && abs( $GLOBALS['sent'][0]['timestamp_micros'] / 1000000 - ( time() - 3600 ) ) < 3 );
+t( 'form: and to Google Ads at its own time', 'web' === $hub['body']['kind'] && 'Gform01' === $hub['body']['click_id'] && 25000 === $hub['body']['value_cents'] && abs( strtotime( $hub['body']['at'] ) - ( time() - 3600 ) ) < 3 );
+$GLOBALS['transients'] = array();
+[ $r, $hub ] = $qualify( 'W1' );
+t( 'form: once per person', 'qualified-repeat' === $r['status'] && null === $hub );
+
+// Form first, then a call: one lead, credited to the form.
+$form( 'W2', 7200 );
+$ads( $held, call( 'W2', '922222222.1765700000' ) );
+[ $r, $hub, $sends ] = $qualify( 'W2' );
+t( 'form, then call: the form', 1 === count( $GLOBALS['sent'] ) && 1 === $sends && 'web' === $hub['body']['kind'] && 'Gform01' === $hub['body']['click_id'] && 'form' === $r['lead_type'] );
+// A call first, then the form.
+$ads( $held, call( 'W3', '922222222.1765700000' ) );
+$age( 7200 );
+$form( 'W3', 60 );
+[ $r, $hub, $sends ] = $qualify( 'W3' );
+t( 'call, then form: the call', 1 === count( $GLOBALS['sent'] ) && 1 === $sends && 'phone' === $hub['body']['kind'] && 'Gclick1' === $hub['body']['click_id'] && 'call' === $r['lead_type'] );
+// Old form, recent call: Google Ads takes the first, GA4 can only date the second.
+$form( 'W4', 10 * 86400 );
+$ads( $held, call( 'W4', '922222222.1765700000' ) );
+[ $r, $hub ] = $qualify( 'W4' );
+t( 'old form, recent call', false === $r['late'] && 'call' === $r['lead_type'] && 'Gform01' === $hub['body']['click_id'] && 'web' === $hub['body']['kind'] );
+// The first contact had no ad click.
+$form( 'W5', 7200, array( 'sebo_gclid' => '', 'sebo_landing_page' => 'https://example.com/' ) );
+$ads( $held, call( 'W5', '922222222.1765700000' ) );
+[ $r, $hub ] = $qualify( 'W5' );
+t( 'the first with an ad gets it', 'form' === $r['lead_type'] && 'phone' === $hub['body']['kind'] && 'Gclick1' === $hub['body']['click_id'] );
+// iPhone click; no cookies at all; no contact; other choices.
+$form( 'W6', 60, array( 'sebo_gclid' => '', 'sebo_gbraid' => '0AAAform', 'sebo_landing_page' => 'https://example.com/' ) );
+t( 'form: gbraid', 'gbraid' === $qualify( 'W6' )[1]['body']['click_type'] );
+$none = array_fill_keys( array( 'sebo_gclid', 'sebo_landing_page', 'sebo_ga_client_id', 'sebo_utm_source', 'sebo_utm_medium' ), '' );
+$form( 'W7', 60, $none );
+[ $r, $hub ] = $qualify( 'W7' );
+t( 'form: nothing known of the visit', null === $hub && array() === $GLOBALS['sent'] && 'qualified' !== $r['status'] );
+t( 'form: GHL did not take it', null === $form( '', 60 ) );
+t( 'form: only where qualified leads count', null === $form( 'W8', 60, array(), array( 'count' => 'every' ) ) );
+
+foreach ( array( '(801) 555-1234' => '+18015551234', '801.555.1234' => '+18015551234', '+1 801 555 1234' => '+18015551234', '18015551234' => '+18015551234', '+44 20 7946 0958' => '+44 20 7946 0958', '555-1234' => '555-1234', '801-555-1234 ext 5' => '801-555-1234 ext 5', '(101) 555-1234' => '(101) 555-1234' ) as $raw => $want ) {
+	t( "phone: $raw", $want === sebo_ct_phone( (string) $raw ) );
+}
+$f = array( 'fields' => array( 4 => (object) array( 'type' => 'phone' ), 5 => (object) array( 'type' => 'text' ) ) );
+t( 'phone: only phone fields', '+18015551234' === sebo_ct_form_phone( '8015551234', $f, array(), '4' ) && '8015551234' === sebo_ct_form_phone( '8015551234', $f, array(), '5' ) && 'x' === sebo_ct_form_phone( 'x', $f, array(), 'sebo_gclid' ) );
 
 echo "ok: $n checks\n";

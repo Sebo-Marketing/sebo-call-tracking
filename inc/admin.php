@@ -60,6 +60,42 @@ function sebo_ct_posted_destinations( array $previous ): array {
 	return $out;
 }
 
+/**
+ * The Google Ads key from the form: kept when the field still shows the mask,
+ * removed when it was cleared, and otherwise checked with the Hub, which says
+ * which conversion it is for.
+ *
+ * @param string|null $problem Set to 'format', 'key' or 'hub' when a new key was not saved or not checked.
+ */
+function sebo_ct_posted_ads_key( array $settings, string $given, ?string &$problem ): array {
+	$problem = null;
+	$given   = trim( $given );
+	if ( SEBO_CT_MASK === $given ) {
+		return $settings;
+	}
+	$key = sebo_ct_clean_ads_key( $given );
+	if ( '' !== $given && '' === $key ) {
+		$problem = 'format';
+		return $settings;
+	}
+	$target = '';
+	if ( '' !== $key ) {
+		$answer = sebo_ct_hub_request( $key, null );
+		if ( 401 === $answer['http'] ) {
+			$problem = 'key';
+			return $settings;
+		}
+		if ( 200 === $answer['http'] && is_scalar( $answer['body']['conversion'] ?? null ) && is_scalar( $answer['body']['account'] ?? null ) ) {
+			$target = sanitize_text_field( $answer['body']['conversion'] . ' (account ' . preg_replace( '/^(\d{3})(\d{3})(\d{4})$/', '$1-$2-$3', (string) $answer['body']['account'] ) . ')' );
+		} else {
+			$problem = 'hub';
+		}
+	}
+	$settings['ads_key']    = $key;
+	$settings['ads_target'] = $target;
+	return $settings;
+}
+
 function sebo_ct_save_site(): void {
 	if ( ! current_user_can( 'manage_options' ) ) {
 		wp_die( 'Not allowed.' );
@@ -83,9 +119,14 @@ function sebo_ct_save_site(): void {
 	if ( ! empty( $_POST['sebo_ct_new_key'] ) ) {
 		$settings['secret'] = '';
 	}
+	$settings = sebo_ct_posted_ads_key( $settings, sanitize_text_field( wp_unslash( $_POST['sebo_ct_ads_key'] ?? '' ) ), $problem );
 	update_option( SEBO_CT_OPTION, $settings );
 
-	wp_safe_redirect( add_query_arg( array( 'page' => SEBO_CT_PAGE, 'updated' => 1 ), admin_url( 'options-general.php' ) ) );
+	$args = array( 'page' => SEBO_CT_PAGE, 'updated' => 1 );
+	if ( $problem ) {
+		$args['ads'] = $problem;
+	}
+	wp_safe_redirect( add_query_arg( $args, admin_url( 'options-general.php' ) ) );
 	exit;
 }
 
@@ -165,12 +206,19 @@ function sebo_ct_render_log( ?int $blog_id ): void {
 		? $wpdb->get_results( "SELECT * FROM $table ORDER BY id DESC LIMIT 30", ARRAY_A ) // phpcs:ignore WordPress.DB
 		: $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $table WHERE blog_id = %d ORDER BY id DESC LIMIT 30", $blog_id ), ARRAY_A ); // phpcs:ignore WordPress.DB
 
-	echo '<h2>Recent calls and qualified leads</h2>';
+	echo '<h2>Recent calls, forms and qualified leads</h2>';
 	if ( ! $rows ) {
 		echo '<p>Nothing received yet.</p>';
 		return;
 	}
 
+	$ads_labels = array(
+		'queued'    => 'Sent to the Hub',
+		'duplicate' => 'Already sent',
+		'valid'     => 'Valid (test, not recorded)',
+		'retry'     => 'Not taken by the Hub yet, will try again',
+		'error'     => 'Not sent',
+	);
 	$labels = array(
 		'sent'           => 'Sent to GA4',
 		'error'          => 'GA4 error',
@@ -179,6 +227,7 @@ function sebo_ct_render_log( ?int $blog_id ): void {
 		'duplicate'      => 'Duplicate delivery (ignored)',
 		'other-site'     => 'Visitor of another site (not sent)',
 		'held'           => 'Call held until it qualifies',
+		'form-held'      => 'Form held until it qualifies',
 		'not-counted'    => 'Not counted, not sent',
 		'qualified'      => 'Qualified lead sent to GA4',
 		'qualified-off'  => 'Qualified lead received, but this site doesn\'t count qualified leads (not sent)',
@@ -187,19 +236,22 @@ function sebo_ct_render_log( ?int $blog_id ): void {
 		'no-site'        => 'Qualified lead matched no site (not sent)',
 	);
 
-	echo '<table class="widefat striped"><thead><tr><th>When</th>' . ( null === $blog_id ? '<th>Site</th>' : '' ) . '<th>Result</th><th>Call</th><th>Source</th><th>Session matched</th><th>GHL contact</th></tr></thead><tbody>';
+	echo '<table class="widefat striped"><thead><tr><th>When</th>' . ( null === $blog_id ? '<th>Site</th>' : '' ) . '<th>Result</th><th>Call</th><th>Source</th><th>Session matched</th><th>Google Ads</th><th>GHL contact</th></tr></thead><tbody>';
 	foreach ( $rows as $row ) {
 		$detail  = json_decode( (string) $row['detail'], true ) ?: array();
 		$status  = (string) $row['status'];
 		$test    = 0 === strpos( $status, 'test-' );
 		$base    = $test ? substr( $status, 5 ) : $status;
 		$label   = $labels[ $base ] ?? $base;
+		if ( in_array( $base, array( 'sent', 'qualified' ), true ) && empty( $detail['results'] ) && ! empty( $detail['ads'] ) ) {
+			$label = ( 'sent' === $base ? 'Call' : 'Qualified lead' ) . ' for Google Ads only (no Analytics visit)';
+		}
 		if ( ! empty( $detail['why'] ) ) {
 			$label .= ( 'not-counted' === $base ? '' : ' as ' . ( $detail['event'] ?? '' ) ) . ( 'repeat' === $detail['why'] ? ' (has called before, or was already a contact)' : ' (missed or too short)' );
 		}
 		$label .= $test ? ' — test, not recorded' : '';
 		if ( 'qualified' === $base ) {
-			$label .= ' (' . ( $detail['lead_type'] ?? '' ) . ( empty( $detail['late'] ) ? '' : ', over 72 hours after the call: sent undated' ) . ')';
+			$label .= ' (' . ( $detail['lead_type'] ?? '' ) . ( empty( $detail['late'] ) ? '' : ', over 72 hours later: sent to GA4 undated' ) . ')';
 		}
 		$length = isset( $detail['seconds'] ) ? sprintf( '%d:%02d', intdiv( (int) $detail['seconds'], 60 ), (int) $detail['seconds'] % 60 ) : '';
 		$about  = trim( $length . ' ' . str_replace( '_', ' ', (string) ( $detail['call_status'] ?? '' ) ) );
@@ -207,14 +259,17 @@ function sebo_ct_render_log( ?int $blog_id ): void {
 		foreach ( (array) ( $detail['results'] ?? array() ) as $r ) {
 			$matched[] = $r['measurement_id'] . ': ' . ( $r['session'] ? 'yes' : 'no' ) . ( empty( $r['messages'] ) ? '' : ' (' . implode( '; ', $r['messages'] ) . ')' );
 		}
+		$ads = (array) ( $detail['ads'] ?? array() );
+		$ads = $ads ? ( $ads_labels[ $ads['status'] ?? '' ] ?? '' ) . ( empty( $ads['message'] ) ? '' : ': ' . $ads['message'] ) : '';
 		printf(
-			'<tr><td>%s</td>%s<td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td></tr>',
+			'<tr><td>%s</td>%s<td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td></tr>',
 			esc_html( get_date_from_gmt( $row['created_at'], 'M j, g:i a' ) ),
 			null === $blog_id ? '<td>' . esc_html( sebo_ct_site_label( (int) $row['blog_id'] ) ) . '</td>' : '',
 			esc_html( $label ),
 			esc_html( $about ),
 			esc_html( (string) ( $detail['source'] ?? '' ) ),
 			esc_html( implode( ', ', $matched ) ),
+			esc_html( $ads ),
 			esc_html( (string) $row['contact_id'] )
 		);
 	}
@@ -253,7 +308,8 @@ function sebo_ct_render_setup( string $scope ): void {
 		<?php if ( $site ) : ?>
 		<li data-ct-for="qualified"><strong>GoHighLevel, qualified leads:</strong> a second workflow. Trigger <em>Contact Tag</em>, Tag Added is <code>qualified-lead</code> (the tag your team, or the lead labeler, adds to a lead that qualifies). Action <em>Webhook</em>, method POST, URL:
 			<p><input type="text" readonly value="<?php echo esc_attr( sebo_ct_webhook_url( 'site', 'qualified' ) ); ?>" class="large-text code" onclick="this.select()" aria-label="Webhook URL for qualified leads"></p>
-			Add the tag within 3 days of the call, so the lead is credited to the visit the call came from (GA4 accepts nothing older). A contact with no call on record, such as a form lead, is sent from their latest visit as <code>lead_type</code> <code>form</code>. Each contact is sent once. Optional Custom Data items: <code>value</code>, <code>currency</code>, <code>lead_type</code>.</li>
+			Add the tag within 3 days, so GA4 can credit the visit the lead came from (Google Ads, sent directly, takes 90). Each contact is sent once, credited to their first call or form, whichever came first. Optional Custom Data items: <code>value</code>, <code>currency</code>, <code>lead_type</code>.</li>
+		<li data-ct-for="qualified"><strong>Website forms:</strong> so form leads can qualify too. <?php echo function_exists( 'ghl_feed_addon' ) && defined( 'SEBO_ATTR_PREFIX' ) ? '' : '<strong>Not ready yet:</strong> this needs the GHL Connector and Sebo Attribution plugins active on this site. '; ?>Under Forms &gt; Settings &gt; GHL, enter this client's own token and Location ID, then give each form a GHL feed that maps the name, email and phone. Nothing to do in GoHighLevel: the same tag and workflow cover forms.</li>
 		<?php endif; ?>
 		<li><strong>GA4</strong>, in each property that receives calls. Make these changes yourself (about 5 minutes), or ask Claude to make them for you with the Sebo Google MCP (the &ldquo;Sebo Google Ads, GA4 and Tag Manager&rdquo; connector):
 			<ul style="list-style:disc;margin:8px 0 0 20px">
@@ -279,13 +335,19 @@ function sebo_ct_render_setup( string $scope ): void {
 				</tbody>
 			</table>
 		</li>
-		<li><strong>Google Ads:</strong> Goals &gt; Conversions &gt; New conversion action &gt; Import &gt; Google Analytics 4 properties &gt; Web &gt;
+		<li><strong>Google Ads:</strong>
 			<?php if ( $site ) : ?>
-			<span data-ct-for="every length first"><code>phone_call</code>.</span><span data-ct-for="qualified"><code>qualified_lead</code>, as a primary action. If <code>phone_call</code> is imported too, make it secondary, so bidding optimizes for leads that qualify.</span>
+			send conversions straight to Google Ads, without importing them from GA4.
+			<ol style="list-style:lower-alpha;margin:8px 0 0 20px">
+				<li>In Google Ads, use a conversion whose source is <em>Import from clicks</em>. CallRail's <em>First Time Phone Call</em> is one, and keeps its history. To make a new one: Goals &gt; Conversions &gt; New conversion action &gt; Import &gt; CRMs, files, or other data sources &gt; Track conversions from clicks. Set Count to <em>Every</em>: some iPhone clicks are refused otherwise.</li>
+				<li>In the <a href="<?php echo esc_url( sebo_ct_hub_url() . '/data/ads-conversions' ); ?>" target="_blank" rel="noopener">Sebo Client Hub</a>, Data setup &gt; Ads conversions, choose the Google Ads account and that conversion. It shows a key once.</li>
+				<li>Paste the key under <a href="#sebo-ct-ads">Google Ads</a> above and save.</li>
+				<li>In Google Ads, make that conversion primary. If <span data-ct-for="every length first"><code>phone_call</code></span><span data-ct-for="qualified"><code>qualified_lead</code> or <code>phone_call</code></span> is also imported from GA4, or CallRail still uploads calls, make those secondary, so nothing counts twice.</li>
+			</ol>
 			<?php else : ?>
-			<code>phone_call</code>, or <code>qualified_lead</code> for a site that counts qualified leads.
+			set on each site, under its own Settings &gt; Call Tracking.
 			<?php endif; ?>
-			The GA4 property must be linked to the Ads account.</li>
+		</li>
 	</ol>
 	<?php
 }
@@ -342,6 +404,32 @@ function sebo_ct_render_site_page(): void {
 				.sebo-ct-choices .description { margin: 2px 0 0; }
 				.sebo-ct-advanced > summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
 			</style>
+
+			<h2 id="sebo-ct-ads">Google Ads</h2>
+			<?php
+			$ads_on  = '' !== sebo_ct_clean_ads_key( (string) $settings['ads_key'] );
+			$problem = sanitize_key( wp_unslash( $_GET['ads'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification
+			$notes   = array(
+				'format' => 'That isn\'t a Google Ads key, so it wasn\'t saved. Copy the whole key from the Sebo Client Hub; it starts with sebo_ads_.',
+				'key'    => 'The Sebo Client Hub doesn\'t know that key, so it wasn\'t saved.',
+				'hub'    => 'The key was saved, but the Sebo Client Hub couldn\'t be reached to check it. Run a test call to make sure it works.',
+			);
+			if ( isset( $notes[ $problem ] ) ) {
+				echo '<div class="notice notice-warning inline"><p>' . esc_html( $notes[ $problem ] ) . '</p></div>';
+			}
+			?>
+			<p><?php if ( $ads_on ) : ?>
+				<strong>On.</strong> What counts is added to <strong><?php echo esc_html( '' !== $settings['ads_target'] ? $settings['ads_target'] : 'the conversion this key is for' ); ?></strong>, when the caller came from an ad.
+			<?php else : ?>
+				<strong>Off.</strong> Add a key to send what counts straight to Google Ads (Setup, below).
+			<?php endif; ?></p>
+			<table class="form-table" role="presentation">
+				<tr>
+					<th scope="row"><label for="sebo_ct_ads_key">Google Ads key</label></th>
+					<td><input type="password" id="sebo_ct_ads_key" name="sebo_ct_ads_key" value="<?php echo $ads_on ? esc_attr( SEBO_CT_MASK ) : ''; ?>" autocomplete="new-password" class="regular-text">
+						<p class="description">From the Sebo Client Hub. A saved key shows as dots; clear it to turn this off. Only the ad click, the time and the value are sent, never the caller's name, number or email. Each takes 6 hours or more to appear in Google Ads.</p></td>
+				</tr>
+			</table>
 
 			<h2 id="sebo-ct-count">Which calls should count as conversions?</h2>
 			<fieldset class="sebo-ct-choices" aria-labelledby="sebo-ct-count">

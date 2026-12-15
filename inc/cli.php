@@ -33,6 +33,7 @@ class Sebo_CT_CLI {
 		WP_CLI::log( 'Minimum call length: ' . ( $min ? $min . ' seconds' : 'none' ) );
 		$own = '1' === (string) sebo_ct_site_settings()['own_only'];
 		WP_CLI::log( 'Only this site\'s visitors: ' . ( $own ? 'on (' . implode( ', ', sebo_ct_site_domains() ) . ')' : 'off' ) );
+		WP_CLI::log( 'Google Ads: ' . ( '' === sebo_ct_clean_ads_key( (string) $site['ads_key'] ) ? 'not sent directly' : 'sent to ' . ( $site['ads_target'] ?: 'the conversion its key is for' ) ) );
 		WP_CLI::log( 'Sessions on record: ' . (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . sebo_ct_sessions_table() ) ); // phpcs:ignore WordPress.DB
 		WP_CLI::log( 'Calls logged: ' . (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . sebo_ct_log_table() ) ); // phpcs:ignore WordPress.DB
 	}
@@ -41,7 +42,7 @@ class Sebo_CT_CLI {
 	 * Run a made-up call through the whole pipeline.
 	 *
 	 * By default it is checked against GA4's debug endpoint, which records
-	 * nothing. --send records a real event.
+	 * nothing; with a Google Ads key, the Hub checks it with Google the same way. --send records a real event.
 	 *
 	 * ## OPTIONS
 	 *

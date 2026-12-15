@@ -7,14 +7,17 @@
  * the tag "qualified-lead" is added, by a person or by the lead labeler) and
  * posts the contact here. The plugin then sends a qualified_lead event:
  *
- * - For a caller: dated back to the call and attached to the visit recorded
- *   when the call came in, so GA4 and Google Ads credit the click that led to
- *   it. GA4 accepts events up to 72 hours old; a lead marked later is sent
+ * - For someone who called or filled out a form (inc/forms.php), whichever
+ *   came first: dated back to it and attached to the visit recorded then, so
+ *   GA4 and Google Ads credit the click that led to it. GA4 accepts events up to 72 hours old; a lead marked later is sent
  *   with the current time, and may then go uncredited.
- * - For a contact with no call on record (a form lead): from the contact's
+ *   Google Ads, when sent directly (inc/ads.php), takes its own time
+ *   for as long as it credits the click, 90 days.
+ * - For a contact with neither on record: from the contact's
  *   latest website visit, with the current time.
  *
- * Each contact is sent once per site: only a lead's first qualification counts.
+ * Each contact is sent once per site, however often they call or write: only a
+ * lead's first qualification counts.
  *
  * @package SeboCallTracking
  */
@@ -65,31 +68,61 @@ function sebo_ct_lead_type( bool $has_call, string $given ): string {
 }
 
 /**
- * The call a qualified lead is credited to (held, or already sent as a
- * phone_call): the contact's first call recent enough to date back to, else
- * their first on record (the log keeps 90 days).
+ * What a qualified lead is credited to, from the calls and forms on record for
+ * the contact: whichever came first.
  *
- * @return array|null The log row, with its decoded detail.
+ * GA4: the first one recent enough to date back to, else the first of all; one
+ * with an Analytics visit over one without. Google Ads: the first that came
+ * from an ad, however long ago (the log keeps 90 days, as long as Google Ads
+ * credits a click). They differ only when someone got in touch more than once.
+ *
+ * @param array[] $rows Log rows with their decoded detail.
+ * @return array{ga: array|null, ads: array|null}
  */
-function sebo_ct_first_call( int $blog_id, string $contact_id ): ?array {
+function sebo_ct_credit( array $rows, float $now ): array {
+	$rows = array_values( array_filter( $rows, static fn( $r ) => is_array( $r['detail']['call'] ?? null ) ) );
+	foreach ( $rows as &$row ) {
+		$call = $row['detail']['call'];
+		if ( ! isset( $call['click'] ) ) {
+			// Recorded before 1.5.0: only the gclid was kept.
+			$row['detail']['call']['click'] = sebo_ct_ad_click( array( 'gclid' => $call['gclid'] ?? '' ), array() );
+		}
+	}
+	unset( $row );
+	usort( $rows, static fn( $a, $b ) => (float) $a['detail']['call']['time'] <=> (float) $b['detail']['call']['time'] );
+
+	$ga   = null;
+	$best = -1;
+	foreach ( $rows as $row ) {
+		$call  = $row['detail']['call'];
+		$score = ( '' !== (string) ( $call['client_id'] ?? '' ) ? 2 : 0 ) + ( $now - (float) $call['time'] <= SEBO_CT_BACKDATE_LIMIT ? 1 : 0 );
+		if ( $score > $best ) {
+			$ga   = $row;
+			$best = $score;
+		}
+	}
+	$from_ad = array_values( array_filter( $rows, static fn( $r ) => ! empty( $r['detail']['call']['click']['id'] ) ) );
+	return array( 'ga' => $ga, 'ads' => $from_ad[0] ?? null );
+}
+
+/** The calls (held, or already sent as a phone_call) and forms on record for a contact. */
+function sebo_ct_contact_rows( int $blog_id, string $contact_id ): array {
 	if ( '' === $contact_id ) {
-		return null;
+		return array();
 	}
 	global $wpdb;
-	$row = $wpdb->get_row( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$rows = (array) $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->prepare(
-			'SELECT * FROM ' . sebo_ct_log_table() . " WHERE blog_id = %d AND contact_id = %s AND status IN ('held','sent','not-counted') ORDER BY (created_at >= %s) DESC, id ASC LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			'SELECT * FROM ' . sebo_ct_log_table() . " WHERE blog_id = %d AND contact_id = %s AND status IN ('held','sent','not-counted','form-held') ORDER BY id ASC LIMIT 200", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			$blog_id,
-			mb_substr( $contact_id, 0, 64 ),
-			gmdate( 'Y-m-d H:i:s', time() - SEBO_CT_BACKDATE_LIMIT )
+			mb_substr( $contact_id, 0, 64 )
 		),
 		ARRAY_A
 	);
-	if ( ! $row ) {
-		return null;
+	foreach ( $rows as &$row ) {
+		$row['detail'] = json_decode( (string) $row['detail'], true ) ?: array();
 	}
-	$row['detail'] = json_decode( (string) $row['detail'], true ) ?: array();
-	return $row;
+	return $rows;
 }
 
 /** Whether a qualified lead was already sent for this contact on this site. */
@@ -129,6 +162,7 @@ function sebo_ct_process_qualified( array $payload, bool $validate = false, ?int
 				'detail'     => (string) wp_json_encode( $detail ),
 			)
 		);
+		sebo_ct_ads_schedule( (int) $wpdb->insert_id, $blog_id, $detail );
 		return array_merge( array( 'status' => $status, 'site' => $blog_id ), $detail );
 	};
 
@@ -152,24 +186,28 @@ function sebo_ct_process_qualified( array $payload, bool $validate = false, ?int
 
 	$site       = sebo_ct_site_settings( $blog_id );
 	$event_name = sebo_ct_event_name( $site['qualified_event'], 'qualified_lead' );
-	$first_call = sebo_ct_first_call( $blog_id, $contact['contact_id'] );
+	$credit     = sebo_ct_credit( sebo_ct_contact_rows( $blog_id, $contact['contact_id'] ), microtime( true ) );
 	$sessions   = null;
+	$for_ads    = null;
 
-	if ( $first_call && is_array( $first_call['detail']['call'] ?? null ) ) {
-		// A caller: send what was recorded when the call came in.
-		$call     = array_merge( $contact, $first_call['detail']['call'] );
-		$sessions = is_array( $first_call['detail']['sessions'] ?? null ) ? $first_call['detail']['sessions'] : null;
+	if ( $credit['ga'] ) {
+		// On record: send what was recorded when they called or filled out the form.
+		$detail   = $credit['ga']['detail'];
+		$call     = array_merge( $contact, $detail['call'] );
+		$for_ads  = $credit['ads']['detail']['call'] ?? array( 'click' => array() );
+		$sessions = is_array( $detail['sessions'] ?? null ) ? $detail['sessions'] : null;
 		$timing   = sebo_ct_qualified_time( (float) $call['time'], microtime( true ) );
 		if ( $timing['late'] ) {
 			// Too old to date back: the visit can't be joined any more either.
 			$sessions = null;
 		}
 	} else {
-		// No call on record (a form lead, or a call from before this mode):
-		// the contact's latest visit, now.
+		// Nothing on record (a form that didn't come through the GHL Connector,
+		// or a call from before this mode): the contact's latest visit, now.
 		$call   = $contact;
 		$timing = sebo_ct_qualified_time( null, microtime( true ) );
-		if ( '' === $call['client_id'] ) {
+		$for_ads = array( 'time' => $timing['time'] ) + $call;
+		if ( '' === $call['client_id'] && ! sebo_ct_ads_ready( $site, $call ) ) {
 			return $log( 'no-visit', array( 'host' => $call['host'] ) );
 		}
 		if ( null !== $pinned && '1' === (string) $site['own_only'] && ! sebo_ct_host_is_own( $call['host'], sebo_ct_site_domains( $blog_id ) ) ) {
@@ -178,8 +216,9 @@ function sebo_ct_process_qualified( array $payload, bool $validate = false, ?int
 	}
 	$call['time'] = $timing['time'];
 
-	$destinations = sebo_ct_destinations_for( $blog_id );
-	if ( ! $destinations ) {
+	$ads          = sebo_ct_ads_ready( $site, $for_ads );
+	$destinations = '' === $call['client_id'] ? array() : sebo_ct_destinations_for( $blog_id );
+	if ( ! $destinations && ! $ads ) {
 		return $log( 'no-destination', array( 'host' => $call['host'] ), $call['client_id'] );
 	}
 
@@ -193,16 +232,23 @@ function sebo_ct_process_qualified( array $payload, bool $validate = false, ?int
 		$call['currency'] = sebo_ct_parse_currency( $site['currency'] ) ?: 'USD';
 	}
 
-	$lead_type = sebo_ct_lead_type( null !== $first_call, (string) ( $custom['lead_type'] ?? '' ) );
+	$is_call   = static fn( ?array $row ): bool => null !== $row && 'form' !== ( $row['detail']['call']['kind'] ?? '' );
+	$lead_type = sebo_ct_lead_type( $is_call( $credit['ga'] ), (string) ( $custom['lead_type'] ?? '' ) );
 
 	if ( ! $validate ) {
 		set_site_transient( $lock, 1, 10 * MINUTE_IN_SECONDS );
 	}
 	$sent = sebo_ct_send_all( $call, $destinations, $event_name, $sessions, array( 'lead_type' => $lead_type ), $validate );
+	$to_ads = array();
+	if ( $ads ) {
+		$what   = implode( '|', array( 'lead', $blog_id, $contact['contact_id'] ) );
+		$worth  = array( 'value' => $call['value'], 'currency' => $call['currency'] );
+		$to_ads = array( 'ads' => sebo_ct_ads_send( (string) $site['ads_key'], sebo_ct_ads_body( $worth + $for_ads, $is_call( $credit['ads'] ) ? 'phone' : 'web', $what, (float) $for_ads['time'] ), $validate ) );
+	}
 
 	return $log(
 		$sent['ok'] ? 'qualified' : 'error',
-		array(
+		$to_ads + array(
 			'event'        => $event_name,
 			'lead_type'    => $lead_type,
 			'dated'        => gmdate( 'Y-m-d H:i:s', (int) $call['time'] ),

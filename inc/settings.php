@@ -27,6 +27,9 @@
  *   call_value    Value (blank: none) and currency, default USD, sent with the
  *                 event that counts. A GHL Custom Data item "value" (and
  *                 "currency") overrides them.
+ *   ads_key       Key from the Sebo Client Hub: what counts is also added to
+ *                 the Google Ads conversion the key is for (inc/ads.php).
+ *   ads_target    What the Hub said the key is for, to show on the page.
  *
  * Network settings (Network Admin > Settings > Call Tracking), multisite only:
  *   destinations  Properties that receive every site's calls (a roll-up).
@@ -56,6 +59,8 @@ function sebo_ct_defaults(): array {
 		'qualified_event' => 'qualified_lead',
 		'call_value'      => '',
 		'currency'        => 'USD',
+		'ads_key'         => '',
+		'ads_target'      => '',
 		'secret'          => '',
 		'skip_network'    => array(), // Network only: IDs of sites whose calls skip the network properties.
 	);

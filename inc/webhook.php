@@ -209,6 +209,7 @@ function sebo_ct_normalize_call( array $payload ): array {
 		'medium'          => $str( $last['utmMedium'] ?? '' ),
 		'campaign'        => $str( ( $last['utmCampaign'] ?? '' ) ?: ( $custom['campaign'] ?? '' ) ),
 		'gclid'           => $str( ( $last['gclid'] ?? '' ) ?: ( $first['gclid'] ?? '' ) ),
+		'click'           => sebo_ct_ad_click( $last, $first ),
 		'tracking_number' => $str( ( $custom['tracking_number'] ?? '' ) ?: ( ( $custom['call_to_tracking_number'] ?? '' ) ?: ( $payload['contact_source'] ?? '' ) ) ),
 		'site'            => $str( $custom['site'] ?? '' ),
 		'value'           => sebo_ct_parse_value( $custom['value'] ?? '' ),
@@ -303,14 +304,16 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 				'detail'     => (string) wp_json_encode( $detail ),
 			)
 		);
+		sebo_ct_ads_schedule( (int) $wpdb->insert_id, $blog_id, $detail );
 		return array_merge( array( 'status' => $status, 'site' => $blog_id ), $detail );
 	};
 
 	$site  = $blog_id ? sebo_ct_site_settings( $blog_id ) : sebo_ct_defaults();
 	$count = sebo_ct_count( $site );
 	$short = sebo_ct_is_short( $call, sebo_ct_min_seconds( $site ) );
+	$ads   = sebo_ct_ads_ready( $site, $call );
 
-	if ( '' === $call['client_id'] ) {
+	if ( '' === $call['client_id'] && ! $ads ) {
 		// Not sent, but they have called: their next call isn't their first.
 		if ( ! $validate && ! $short && '1' !== (string) $site['own_only'] ) {
 			sebo_ct_first_time( $blog_id, $call, true );
@@ -318,6 +321,7 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 		// The caller has no recorded website visit (they found the number
 		// somewhere else, or blocked analytics). GA4 needs a client ID, and a
 		// made-up one would invent a visitor, so the call is only logged.
+		// (With an ad click on record, Google Ads can still be told.)
 		return $log( 'no-visit', array( 'host' => $call['host'] ) );
 	}
 
@@ -337,8 +341,8 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 		return $log( 'duplicate', array() );
 	}
 
-	$destinations = sebo_ct_destinations_for( $blog_id );
-	if ( ! $destinations ) {
+	$destinations = '' === $call['client_id'] ? array() : sebo_ct_destinations_for( $blog_id );
+	if ( ! $destinations && ! $ads ) {
 		return $log( 'no-destination', array( 'host' => $call['host'] ) );
 	}
 
@@ -375,7 +379,7 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 
 	// Only qualified leads count: keep the call until GHL says it qualified.
 	$others = '1' === (string) $site['send_others'];
-	if ( 'qualified' === $count && ! $others ) {
+	if ( 'qualified' === $count && ( ! $others || ! $destinations ) ) {
 		$held['event'] = sebo_ct_event_name( $site['qualified_event'], 'qualified_lead' );
 		return $log( 'held', $held );
 	}
@@ -386,7 +390,7 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 		$event_name    = sebo_ct_other_event_name( $event_name, $why );
 		$held['event'] = $event_name;
 		$held['why']   = $why;
-		if ( ! $others ) {
+		if ( ! $others || ! $destinations ) {
 			return $log( 'not-counted', $held );
 		}
 	}
@@ -405,10 +409,19 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 
 	$sent = sebo_ct_send_all( $call, $destinations, $event_name, $sessions, array(), $validate );
 
+	// Google Ads gets only what counts.
+	$to_ads = array();
+	if ( $ads && 'qualified' !== $count && '' === $why ) {
+		$caller = '' !== $call['contact_id'] ? $call['contact_id'] : $call['click']['id'];
+		$what   = implode( '|', array( 'call', $blog_id, $caller, '' !== $call['started'] ? $call['started'] : (int) $call['time'] ) );
+		$to_ads = array( 'ads' => sebo_ct_ads_send( (string) $site['ads_key'], sebo_ct_ads_body( $call, 'phone', $what, (float) $call['time'] ), $validate ) );
+	}
+
 	return $log(
 		$sent['ok'] ? 'sent' : 'error',
 		array_merge(
 			$held,
+			$to_ads,
 			array(
 				'value'   => null === $call['value'] ? null : $call['value'] . ' ' . $call['currency'],
 				'results' => $sent['results'],
@@ -458,6 +471,6 @@ function sebo_ct_rest_call( WP_REST_Request $request ): WP_REST_Response {
 	$blog_id  = 'site' === sebo_ct_key_scope( $request ) ? get_current_blog_id() : null;
 	$result   = sebo_ct_process_call( $payload, $validate, $blog_id );
 	// GHL only needs the outcome, not the visit kept for a qualified lead.
-	unset( $result['call'], $result['sessions'] );
+	unset( $result['call'], $result['sessions'], $result['ads']['report'] );
 	return new WP_REST_Response( $result, 200 );
 }

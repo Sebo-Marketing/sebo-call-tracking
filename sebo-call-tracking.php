@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name:       Sebo Call Tracking
- * Description:       Sends GoHighLevel number-pool calls to GA4 as a phone_call event, or only the leads that qualify as qualified_lead, tied to the caller's website session, so GA4 and Google Ads credit the right source.
- * Version:           1.4.1
+ * Description:       Sends GoHighLevel number-pool calls to GA4 as a phone_call event, or only the leads that qualify (calls and forms) as qualified_lead, tied to the person's website session, so GA4 and Google Ads credit the right source. Can also send them straight to Google Ads.
+ * Version:           1.5.0
  * Plugin URI:        https://github.com/Sebo-Marketing/sebo-call-tracking
  * Requires at least: 6.4
  * Requires PHP:      8.1
@@ -31,8 +31,12 @@
  *    The script reads cookies in the browser and talks to the REST API, which
  *    is never cached.
  *
- * 4. Google Ads gets calls through GA4: mark phone_call as a key event and
- *    import it into Ads. The plugin sends nothing to Ads directly.
+ * 4. Google Ads gets what counts one of two ways. Directly (1.5.0): through
+ *    the Sebo Client Hub, which holds the Google sign-in, with the ad click's
+ *    ID and nothing about the person (inc/ads.php). Or through GA4: mark
+ *    phone_call as a key event and import it into Ads. Direct is better: it
+ *    needs no GA visit, and a lead can be marked qualified long after GA4's
+ *    72 hours. Only one of the two should be a primary conversion.
  *
  * 5. Multisite: one GHL workflow can post to the network. The call is routed
  *    to a site by the hostname of the page the caller last visited, and
@@ -44,6 +48,10 @@
  *    send qualified_lead when GHL reports the contact as qualified (a second
  *    workflow, posting to /qualified), dated back to the call so the visit
  *    and the ad click still get the credit. See inc/qualified.php.
+ *
+ *    Form leads are held the same way (1.5.0, inc/forms.php): the GHL Connector
+ *    gives the contact ID, Sebo Attribution the visit. Whichever came first,
+ *    call or form, gets the credit, and the person counts once.
  *
  * 7. Call length and status (1.4.1) come from Custom Data items on the GHL
  *    workflow, since GHL's standard data has neither.
@@ -67,7 +75,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const SEBO_CT_VERSION = '1.4.1';
+const SEBO_CT_VERSION = '1.5.0';
 const SEBO_CT_FILE    = __FILE__;
 const SEBO_CT_DIR     = __DIR__;
 
@@ -80,7 +88,7 @@ const SEBO_CT_NS = 'sebo-call-tracking/v1';
 /** Database schema version; bump when inc/install.php changes. */
 const SEBO_CT_DB_VERSION = '2';
 
-foreach ( array( 'install', 'settings', 'sessions', 'ga4', 'webhook', 'qualified', 'admin' ) as $sebo_ct_module ) {
+foreach ( array( 'install', 'settings', 'sessions', 'ga4', 'ads', 'webhook', 'qualified', 'forms', 'admin' ) as $sebo_ct_module ) {
 	require_once SEBO_CT_DIR . '/inc/' . $sebo_ct_module . '.php';
 }
 unset( $sebo_ct_module );

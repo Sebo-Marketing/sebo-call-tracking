@@ -2,7 +2,8 @@
 
 Sends GoHighLevel number-pool calls to GA4 as a `phone_call` event, attached to
 the caller's website session, so GA4 reports the call under the right source
-and Google Ads can credit it through a GA4 conversion import. Each site chooses
+and, with a key from the Sebo Client Hub, [straight to Google
+Ads](#google-ads-directly) as a conversion. Each site chooses
 [which calls count](#which-calls-count): all of them, calls over a certain
 length, first-time callers, or only qualified leads.
 
@@ -54,7 +55,35 @@ The event is dated to the start of the call (arrival less its length).
 
 A caller with no recorded website visit (they found the number elsewhere) is
 logged but not sent: GA4 needs a client ID, and a made-up one would invent a
-visitor.
+visitor. (A caller who blocked Analytics but clicked an ad can still be sent to
+Google Ads, below.)
+
+## Google Ads, directly
+
+Since 1.5.0. Instead of importing conversions from GA4, a site can add them to
+Google Ads itself: **GHL → this plugin → Sebo Client Hub → Google Ads**. The
+plugin still decides what counts; the Hub holds the Google sign-in and uploads
+each one, then checks that Google credited it. GA4 gets its events as before.
+
+- **On with a key**: Settings > Call Tracking > Google Ads. Each key adds to one
+  conversion in one account and can do nothing else. It comes from the Hub: Data
+  setup > Ads conversions.
+- **Only what counts is sent**, and only when the caller came from an ad: the
+  click ID (`gclid`, or `gbraid`/`wbraid` for some iPhone clicks) from the
+  contact's latest visit, else their first.
+- **Nothing about the person is sent**, hashed or not: the click ID, the time,
+  the value, and an ID that can't be traced back. Google doesn't allow customer
+  details for people in sensitive situations, such as a bankruptcy firm's callers.
+- **Better than the import** for two kinds of lead: callers who blocked Analytics,
+  and leads marked qualified more than 72 hours after the call. A late lead still
+  goes in at the time of the call, up to 90 days after.
+- **Nothing is lost if the Hub is down**: the site tries again over about two days,
+  and the log's Google Ads column says how each went. A repeat is never counted twice.
+- Conversions appear in Google Ads 6 hours or more after the call.
+
+**Only one primary conversion should count a call.** When this is on, make the
+GA4 import of `phone_call` or `qualified_lead`, and CallRail's own uploads, secondary or
+turn them off.
 
 ## Which calls count
 
@@ -105,16 +134,44 @@ same key).
   up to 72 hours old, so the tag must be added **within 3 days of the call**.
   Later than that, the lead is sent with the current time and the latest
   session, and the log marks it as late; it may then go uncredited.
-- **A contact with no call on record** (a form lead) is sent from the
-  contact's latest visit on GHL's record, now, with `lead_type` `form`.
-- **Each contact is sent once per site**, however often the tag is added: only
-  a lead's first qualification counts, matching per-lead billing.
+- **A form lead** (1.5.0) is sent the same way, dated to the form, with
+  `lead_type` `form`. See [Website forms](#website-forms).
+- **Someone who did both is one lead**, credited to whichever came first. If that
+  was too long ago for GA4, GA4 gets their first contact from the last 3 days
+  instead. Google Ads, sent directly, gets the first one that came from an ad.
+- **A contact with neither on record** is sent from their latest visit on GHL's
+  record, now, with `lead_type` `form`.
+- **Each contact is sent once per site**, however often they call or the tag is
+  added: only a lead's first qualification counts, matching per-lead billing.
 - Only `qualified_lead` carries the conversion value. Custom Data items `value`,
   `currency` and `lead_type` on the qualified workflow override.
 
+### Website forms
+
+Two other Sebo plugins do most of this; both must be active on the site.
+
+1. **Sebo Attribution** saves the ad click and GA client ID with every Gravity
+   Forms entry.
+2. **GHL Connector** sends the entry to GoHighLevel and saves the contact's ID on
+   the entry.
+3. This plugin then notes the form in its log as *Form held until it qualifies*:
+   the contact ID, the visit and the time, nothing the person typed.
+4. The same `qualified-lead` tag and workflow as for calls sends it.
+
+To set up: Forms > Settings > GHL, enter the client's **own** token and Location
+ID, then give each form a GHL feed that maps name, email and phone. Phone fields
+are sent to GHL as `+18015551234` (US numbers only), the way it stores callers, so
+a person's call and form land on one contact. If a person uses a different phone
+and email each time, GHL has two contacts and they can count twice.
+
+Forms are noted only while the site counts qualified leads, and only from when
+this is set up.
+
+### In GA4 and Google Ads
+
 In GA4 add `qualified_lead` as a key event and `lead_type` as a custom
-dimension (Lead type). In Google Ads import `qualified_lead` and make it the
-**primary** conversion; if `phone_call` is imported too, make it secondary, so
+dimension (Lead type). In Google Ads make the conversion for qualified leads the
+**primary** one; if `phone_call` is imported too, make it secondary, so
 bidding optimizes for leads that qualify.
 
 `wp sebo-call-tracking qualify` checks a made-up form lead against GA4's
@@ -160,9 +217,17 @@ debug endpoint; `--contact=<GHL contact ID>` runs a logged call through it, and
      | Call length | `call_length` |
      | Call status | `call_status` |
      | Lead type (qualified leads) | `lead_type` |
-5. **Google Ads**: Goals > Conversions > New conversion action > Import >
-   Google Analytics 4 properties > Web > `phone_call`. The GA4 property must be
-   linked to the Ads account.
+5. **Google Ads** ([directly](#google-ads-directly)):
+   - Use a conversion whose source is *Import from clicks*. CallRail's *First Time
+     Phone Call* is one, and keeps its history. Count must be *Every*, or some
+     iPhone clicks are refused.
+   - In the Sebo Client Hub, Data setup > Ads conversions, choose the account and
+     that conversion, and copy the key into Settings > Call Tracking > Google Ads.
+   - Make it primary, and anything else that counts the same calls secondary.
+
+   Without the Hub, import from GA4 instead: Goals > Conversions > New conversion
+   action > Import > Google Analytics 4 properties > Web > `phone_call` (or
+   `qualified_lead`). The GA4 property must be linked to the Ads account.
 
 ### Multisite
 
@@ -224,7 +289,7 @@ The webhook also accepts `&validate=1` to check against GA4's debug endpoint.
 Three network-wide tables: `{prefix}sebo_ct_sessions` (client ID, stream,
 session ID, last seen; kept 30 days) and `{prefix}sebo_ct_log` (one row per
 call or qualified lead, with its length and status and the visit it was credited to: source, landing page
-without its query string, gclid, session IDs; no personal details beyond the
+without its query string, ad click ID, session IDs; no personal details beyond the
 GHL contact ID; kept 90 days), and `{prefix}sebo_ct_callers` (the GHL contact
 IDs that have called each site, and when first; kept). A daily cron prunes the
 first two.
