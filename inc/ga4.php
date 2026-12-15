@@ -51,6 +51,8 @@ function sebo_ct_ga4_body( array $call, array $dest, string $event_name, ?array 
 		'call_landing_page' => $call['landing_page'],
 		'tracking_number'   => $call['tracking_number'],
 		'gclid'             => $call['gclid'],
+		'call_length'       => sebo_ct_length_range( $call['seconds'] ?? null ),
+		'call_status'       => (string) ( $call['call_status'] ?? '' ),
 	) + $more;
 	foreach ( $extra as $key => $value ) {
 		if ( '' !== $value ) {

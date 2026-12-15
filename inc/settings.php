@@ -11,14 +11,21 @@
  *                 when the caller last visited one of this site's domains.
  *                 For a number pool shared by several websites: each site's
  *                 webhook gets every call, and each keeps only its own.
- *   mode          What reaches GA4: 'every' (every call, as it comes in; the
- *                 default), 'qualified' (only qualified leads: calls are held
- *                 until GHL reports the contact as qualified), or 'both'.
- *   event_name    GA4 event for every call, default phone_call.
+ *   count         Which calls count as conversions: 'every' (the default),
+ *                 'length' (answered and at least min_seconds long), 'first'
+ *                 (each person's first such call), or 'qualified' (leads GHL
+ *                 reports as qualified).
+ *   send_others   '1': calls that don't count are still sent, under a name
+ *                 that nothing counts ({event_name}_short or _repeat), or as
+ *                 event_name when qualified leads are what counts.
+ *                 Blank: they are only logged.
+ *   min_seconds   For 'length' (default 60) and 'first' (blank: any length).
+ *   event_name    GA4 event for a call, default phone_call.
+ *   mode          Before 1.4.1, in place of count and send_others: 'every',
+ *                 'qualified', or 'both' (qualified, with every call sent too).
  *   qualified_event GA4 event for a qualified lead, default qualified_lead.
  *   call_value    Value (blank: none) and currency, default USD, sent with the
- *                 event that counts: every call in 'every' mode, qualified
- *                 leads otherwise. A GHL Custom Data item "value" (and
+ *                 event that counts. A GHL Custom Data item "value" (and
  *                 "currency") overrides them.
  *
  * Network settings (Network Admin > Settings > Call Tracking), multisite only:
@@ -34,13 +41,18 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+/** Minimum call length when a site counts calls by length and gives none. */
+const SEBO_CT_DEFAULT_MIN = 60;
+
 function sebo_ct_defaults(): array {
 	return array(
 		'destinations'    => array(),
 		'hostnames'       => '',
 		'own_only'        => '',
-		'mode'            => 'every',
+		'count'           => 'every',
+		'send_others'     => '1',
 		'event_name'      => 'phone_call',
+		'min_seconds'     => '',
 		'qualified_event' => 'qualified_lead',
 		'call_value'      => '',
 		'currency'        => 'USD',
@@ -54,7 +66,16 @@ function sebo_ct_site_settings( ?int $blog_id = null ): array {
 	$raw = ( is_multisite() && $blog_id && get_current_blog_id() !== $blog_id )
 		? get_blog_option( $blog_id, SEBO_CT_OPTION, array() )
 		: get_option( SEBO_CT_OPTION, array() );
-	return array_merge( sebo_ct_defaults(), is_array( $raw ) ? $raw : array() );
+	return array_merge( sebo_ct_defaults(), sebo_ct_upgrade_settings( is_array( $raw ) ? $raw : array() ) );
+}
+
+/** Settings saved before 1.4.1 have a mode instead of count and send_others. */
+function sebo_ct_upgrade_settings( array $saved ): array {
+	if ( ! isset( $saved['count'] ) && in_array( $saved['mode'] ?? '', array( 'qualified', 'both' ), true ) ) {
+		$saved['count']       = 'qualified';
+		$saved['send_others'] = 'both' === $saved['mode'] ? '1' : '';
+	}
+	return $saved;
 }
 
 function sebo_ct_network_settings(): array {
@@ -165,16 +186,32 @@ function sebo_ct_network_skipped_sites(): array {
 	return array_values( array_filter( array_map( 'intval', (array) sebo_ct_network_settings()['skip_network'] ) ) );
 }
 
-/** A site's mode: 'every', 'qualified' or 'both'. */
-function sebo_ct_mode( ?int $blog_id = null ): string {
-	$mode = (string) sebo_ct_site_settings( $blog_id )['mode'];
-	return in_array( $mode, array( 'every', 'qualified', 'both' ), true ) ? $mode : 'every';
+/** Which calls count as conversions on a site: 'every', 'length', 'first' or 'qualified'. */
+function sebo_ct_count( array $settings ): string {
+	$count = (string) ( $settings['count'] ?? '' );
+	return in_array( $count, array( 'every', 'length', 'first', 'qualified' ), true ) ? $count : 'every';
 }
 
 /** A GA4 event name, or the fallback when it is not a valid one. */
 function sebo_ct_event_name( $name, string $fallback ): string {
 	$name = (string) $name;
 	return preg_match( '/^[A-Za-z][A-Za-z0-9_]{0,39}$/', $name ) ? $name : $fallback;
+}
+
+/** The event for a call that doesn't count: phone_call_short or phone_call_repeat. */
+function sebo_ct_other_event_name( string $event_name, string $why ): string {
+	return substr( $event_name, 0, 39 - strlen( $why ) ) . '_' . $why;
+}
+
+/** The minimum call length in seconds that applies to a site; 0 means none. */
+function sebo_ct_min_seconds( array $settings ): int {
+	$count = sebo_ct_count( $settings );
+	if ( 'length' !== $count && 'first' !== $count ) {
+		return 0;
+	}
+	$min = trim( (string) ( $settings['min_seconds'] ?? '' ) );
+	$min = ctype_digit( $min ) ? min( (int) $min, HOUR_IN_SECONDS ) : 0;
+	return ( 'length' === $count && 0 === $min ) ? SEBO_CT_DEFAULT_MIN : $min;
 }
 
 /** A money amount from text ("$1,250.00" -> 1250.0), or null if there is none. */

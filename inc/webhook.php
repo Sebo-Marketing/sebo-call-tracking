@@ -73,6 +73,108 @@ function sebo_ct_parse_client_id( string $value ): string {
 }
 
 /**
+ * Call length in seconds from GHL's "Phone Call Duration" ("86"), or from
+ * "1:26" or "0:01:26". Null when it is missing: GHL sends a blank for a
+ * workflow test run, which has no call behind it.
+ */
+function sebo_ct_parse_seconds( $raw ): ?int {
+	$raw = is_scalar( $raw ) ? trim( (string) $raw ) : '';
+	if ( preg_match( '/^(\d{1,6})(?:\.\d+)?\s*(?:s|secs?|seconds?)?$/i', $raw, $m ) ) {
+		return (int) $m[1];
+	}
+	if ( preg_match( '/^(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)$/', $raw, $m ) ) {
+		return (int) $m[1] * 3600 + (int) $m[2] * 60 + (int) $m[3];
+	}
+	return null;
+}
+
+/**
+ * GHL's "Phone Call Status" in plain terms: answered, missed or voicemail.
+ * One we don't know is passed on as it is ("in_progress"); '' when missing.
+ */
+function sebo_ct_parse_call_status( $raw ): string {
+	$raw = is_scalar( $raw ) ? strtolower( trim( (string) $raw ) ) : '';
+	if ( ! preg_match( '/^[a-z][a-z _-]{0,39}$/', $raw ) ) {
+		return '';
+	}
+	$status = str_replace( array( ' ', '-' ), '_', $raw );
+	$known  = array(
+		'completed'    => 'answered',
+		'answered'     => 'answered',
+		'no_answer'    => 'missed',
+		'not_answered' => 'missed',
+		'unanswered'   => 'missed',
+		'missed'       => 'missed',
+		'busy'         => 'missed',
+		'canceled'     => 'missed',
+		'cancelled'    => 'missed',
+		'failed'       => 'missed',
+		'voicemail'    => 'voicemail',
+	);
+	return $known[ $status ] ?? $status;
+}
+
+/** Call length as a range, which GA4 can report on as a dimension. */
+function sebo_ct_length_range( ?int $seconds ): string {
+	if ( null === $seconds ) {
+		return '';
+	}
+	foreach ( array( 30 => 'Under 30 sec', 60 => '30-59 sec', 120 => '1-2 min', 300 => '2-5 min', 600 => '5-10 min' ) as $below => $label ) {
+		if ( $seconds < $below ) {
+			return $label;
+		}
+	}
+	return 'Over 10 min';
+}
+
+/**
+ * Whether a call was missed, went to voicemail, or was shorter than the
+ * minimum. With no length and no status to go on, it wasn't.
+ */
+function sebo_ct_is_short( array $call, int $min_seconds ): bool {
+	return in_array( $call['call_status'], array( 'missed', 'voicemail' ), true )
+		|| ( null !== $call['seconds'] && $call['seconds'] < $min_seconds );
+}
+
+/**
+ * Whether this is the person's first call to the site, and note that they have
+ * now called. Someone who was already a contact in GHL before any calls were
+ * recorded here may well have called before, so they are not a first-time
+ * caller. A call with no contact ID counts as a first.
+ *
+ * @param bool $record False for a test: look, but note nothing.
+ */
+function sebo_ct_first_time( int $blog_id, array $call, bool $record ): bool {
+	if ( '' === $call['contact_id'] ) {
+		return true;
+	}
+	global $wpdb;
+	$id = mb_substr( $call['contact_id'], 0, 64 );
+	if ( $record ) {
+		// One statement, so two deliveries at once can't both be first.
+		// (0 rows: already there. A failed query counts as a first.)
+		$new = 0 !== $wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->prepare(
+				'INSERT IGNORE INTO ' . sebo_ct_callers_table() . ' (blog_id, contact_id, first_at) VALUES (%d, %s, %s)', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+				$blog_id,
+				$id,
+				gmdate( 'Y-m-d H:i:s', (int) $call['time'] )
+			)
+		);
+	} else {
+		$new = null === $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->prepare(
+				'SELECT 1 FROM ' . sebo_ct_callers_table() . ' WHERE blog_id = %d AND contact_id = %s', // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+				$blog_id,
+				$id
+			)
+		);
+	}
+	$since = (int) get_site_option( 'sebo_ct_callers_since', 0 );
+	return $new && ! ( $call['contact_since'] && $since && $call['contact_since'] < $since );
+}
+
+/**
  * Pull what we need out of GHL's payload into one flat shape.
  *
  * GHL puts the visit on contact.lastAttributionSource (latest) and
@@ -96,6 +198,7 @@ function sebo_ct_normalize_call( array $payload ): array {
 	// The landing page without its query string: it carries click IDs and,
 	// on some sites, personal details from forms.
 	$landing = $url ? strtok( $url, '?#' ) : '';
+	$seconds = sebo_ct_parse_seconds( $custom['call_duration'] ?? '' );
 
 	return array(
 		'contact_id'      => $str( $payload['contact_id'] ?? ( $contact['id'] ?? '' ) ),
@@ -106,11 +209,16 @@ function sebo_ct_normalize_call( array $payload ): array {
 		'medium'          => $str( $last['utmMedium'] ?? '' ),
 		'campaign'        => $str( ( $last['utmCampaign'] ?? '' ) ?: ( $custom['campaign'] ?? '' ) ),
 		'gclid'           => $str( ( $last['gclid'] ?? '' ) ?: ( $first['gclid'] ?? '' ) ),
-		'tracking_number' => $str( ( $custom['tracking_number'] ?? '' ) ?: ( $payload['contact_source'] ?? '' ) ),
+		'tracking_number' => $str( ( $custom['tracking_number'] ?? '' ) ?: ( ( $custom['call_to_tracking_number'] ?? '' ) ?: ( $payload['contact_source'] ?? '' ) ) ),
 		'site'            => $str( $custom['site'] ?? '' ),
 		'value'           => sebo_ct_parse_value( $custom['value'] ?? '' ),
 		'currency'        => sebo_ct_parse_currency( $custom['currency'] ?? '' ),
-		'time'            => microtime( true ),
+		'seconds'         => $seconds,
+		'call_status'     => sebo_ct_parse_call_status( $custom['call_status'] ?? '' ),
+		'started'         => $str( $custom['call_start_time'] ?? '' ),
+		'contact_since'   => (int) strtotime( $str( $payload['date_created'] ?? '' ) ),
+		// The webhook fires when the call ends, so it began its length ago.
+		'time'            => microtime( true ) - (int) $seconds,
 	);
 }
 
@@ -183,7 +291,7 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 
 	$log = static function ( string $status, array $detail ) use ( $call, $blog_id, $validate ): array {
 		global $wpdb;
-		$detail = array_merge( array( 'test' => $validate ), $detail );
+		$detail = array_merge( array( 'test' => $validate, 'seconds' => $call['seconds'], 'call_status' => $call['call_status'] ), $detail );
 		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			sebo_ct_log_table(),
 			array(
@@ -198,7 +306,15 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 		return array_merge( array( 'status' => $status, 'site' => $blog_id ), $detail );
 	};
 
+	$site  = $blog_id ? sebo_ct_site_settings( $blog_id ) : sebo_ct_defaults();
+	$count = sebo_ct_count( $site );
+	$short = sebo_ct_is_short( $call, sebo_ct_min_seconds( $site ) );
+
 	if ( '' === $call['client_id'] ) {
+		// Not sent, but they have called: their next call isn't their first.
+		if ( ! $validate && ! $short && '1' !== (string) $site['own_only'] ) {
+			sebo_ct_first_time( $blog_id, $call, true );
+		}
 		// The caller has no recorded website visit (they found the number
 		// somewhere else, or blocked analytics). GA4 needs a client ID, and a
 		// made-up one would invent a visitor, so the call is only logged.
@@ -215,7 +331,8 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 	}
 
 	// GHL can deliver the same webhook twice; ignore a repeat within 2 minutes.
-	$dedupe = 'sebo_ct_' . md5( $call['contact_id'] . '|' . $call['client_id'] );
+	// With the call's start time, a caller who rings straight back still counts.
+	$dedupe = 'sebo_ct_' . md5( $call['contact_id'] . '|' . $call['client_id'] . ( '' !== $call['started'] ? '|' . $call['started'] : '' ) );
 	if ( ! $validate && get_site_transient( $dedupe ) ) {
 		return $log( 'duplicate', array() );
 	}
@@ -225,9 +342,17 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 		return $log( 'no-destination', array( 'host' => $call['host'] ) );
 	}
 
-	$site       = $blog_id ? sebo_ct_site_settings( $blog_id ) : sebo_ct_defaults();
-	$mode       = $blog_id ? sebo_ct_mode( $blog_id ) : 'every';
 	$event_name = sebo_ct_event_name( $site['event_name'], 'phone_call' );
+
+	// Why this call doesn't count, if it doesn't. A missed or short call isn't
+	// noted as the person's first, so their next good one still can be.
+	$first = $short || sebo_ct_first_time( $blog_id, $call, ! $validate );
+	$why   = '';
+	if ( $short && in_array( $count, array( 'length', 'first' ), true ) ) {
+		$why = 'short';
+	} elseif ( ! $first && 'first' === $count ) {
+		$why = 'repeat';
+	}
 
 	// The visit each property will credit, recorded now: a qualified lead is
 	// sent later, and must land in the visit the call came from, even if the
@@ -249,14 +374,25 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 	}
 
 	// Only qualified leads count: keep the call until GHL says it qualified.
-	if ( 'qualified' === $mode ) {
+	$others = '1' === (string) $site['send_others'];
+	if ( 'qualified' === $count && ! $others ) {
 		$held['event'] = sebo_ct_event_name( $site['qualified_event'], 'qualified_lead' );
 		return $log( 'held', $held );
 	}
 
-	// The value goes with the event that counts: every call in "every" mode,
-	// qualified leads otherwise.
-	if ( 'every' === $mode ) {
+	// Missed, too short, or a repeat caller: sent under a name that nothing
+	// counts, or only logged.
+	if ( '' !== $why ) {
+		$event_name    = sebo_ct_other_event_name( $event_name, $why );
+		$held['event'] = $event_name;
+		$held['why']   = $why;
+		if ( ! $others ) {
+			return $log( 'not-counted', $held );
+		}
+	}
+
+	// The value goes with the event that counts.
+	if ( 'qualified' !== $count && '' === $why ) {
 		if ( null === $call['value'] ) {
 			$call['value'] = sebo_ct_parse_value( $site['call_value'] );
 		}

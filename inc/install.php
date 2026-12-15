@@ -24,6 +24,12 @@ function sebo_ct_log_table(): string {
 	return $wpdb->base_prefix . 'sebo_ct_log';
 }
 
+/** Everyone who has called, per site: kept for good, to tell first calls from repeats. */
+function sebo_ct_callers_table(): string {
+	global $wpdb;
+	return $wpdb->base_prefix . 'sebo_ct_callers';
+}
+
 /**
  * Create or upgrade the tables. Cheap to call: dbDelta only runs when the
  * stored schema version differs.
@@ -65,6 +71,22 @@ function sebo_ct_install(): void {
 		) $charset;"
 	);
 
+	dbDelta(
+		'CREATE TABLE ' . sebo_ct_callers_table() . " (
+			blog_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			contact_id varchar(64) NOT NULL,
+			first_at datetime NOT NULL,
+			PRIMARY KEY  (blog_id,contact_id)
+		) $charset;"
+	);
+	// Updating from before 1.4.1: the callers still in the log have called.
+	if ( false === get_site_option( 'sebo_ct_callers_since' ) ) {
+		$log = sebo_ct_log_table();
+		$wpdb->query( 'INSERT IGNORE INTO ' . sebo_ct_callers_table() . " (blog_id, contact_id, first_at) SELECT blog_id, contact_id, MIN(created_at) FROM $log WHERE contact_id <> '' AND status IN ('sent','held','no-visit','no-destination') AND detail NOT LIKE '%\"qualified\":true%' GROUP BY blog_id, contact_id" ); // phpcs:ignore WordPress.DB
+		$oldest = (string) $wpdb->get_var( "SELECT MIN(created_at) FROM $log" ); // phpcs:ignore WordPress.DB
+		update_site_option( 'sebo_ct_callers_since', $oldest ? (int) strtotime( $oldest . ' UTC' ) : time() );
+	}
+
 	update_site_option( 'sebo_ct_db_version', SEBO_CT_DB_VERSION );
 }
 register_activation_hook( SEBO_CT_FILE, 'sebo_ct_install' );
@@ -74,7 +96,8 @@ add_action( 'rest_api_init', 'sebo_ct_install' );
 /**
  * Daily cleanup: sessions older than 30 days can no longer be matched (GA4
  * only accepts events up to 72 hours late anyway, and a caller's latest
- * session is what matters), and the log keeps 90 days.
+ * session is what matters), and the log keeps 90 days. The list of callers is
+ * kept: it is only contact IDs.
  */
 function sebo_ct_cleanup(): void {
 	global $wpdb;

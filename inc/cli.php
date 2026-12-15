@@ -23,7 +23,14 @@ class Sebo_CT_CLI {
 		global $wpdb;
 		$dests = sebo_ct_destinations();
 		WP_CLI::log( 'Destinations: ' . ( $dests ? implode( ', ', array_map( static fn( $d ) => $d['measurement_id'] . ' (' . $d['scope'] . ')', $dests ) ) : 'none' ) );
-		WP_CLI::log( 'Send to GA4: ' . array( 'every' => 'every call', 'qualified' => 'only qualified leads', 'both' => 'every call and qualified leads' )[ sebo_ct_mode() ] );
+		$site  = sebo_ct_site_settings();
+		$count = sebo_ct_count( $site );
+		$min   = sebo_ct_min_seconds( $site );
+		WP_CLI::log( 'What counts: ' . array( 'every' => 'all calls', 'length' => 'calls over a certain length', 'first' => 'first-time callers', 'qualified' => 'qualified leads' )[ $count ] );
+		if ( 'every' !== $count ) {
+			WP_CLI::log( 'Other calls: ' . ( '1' === (string) $site['send_others'] ? 'sent for reporting' : 'only logged' ) );
+		}
+		WP_CLI::log( 'Minimum call length: ' . ( $min ? $min . ' seconds' : 'none' ) );
 		$own = '1' === (string) sebo_ct_site_settings()['own_only'];
 		WP_CLI::log( 'Only this site\'s visitors: ' . ( $own ? 'on (' . implode( ', ', sebo_ct_site_domains() ) . ')' : 'off' ) );
 		WP_CLI::log( 'Sessions on record: ' . (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . sebo_ct_sessions_table() ) ); // phpcs:ignore WordPress.DB
@@ -44,11 +51,18 @@ class Sebo_CT_CLI {
 	 * [--client-id=<id>]
 	 * : GA client ID, as in the _ga cookie. Defaults to a made-up one.
 	 *
+	 * [--duration=<seconds>]
+	 * : Call length, as GHL's call_duration item sends it.
+	 *
+	 * [--call-status=<status>]
+	 * : Call status, as GHL's call_status item sends it (completed, no-answer…).
+	 *
 	 * [--send]
 	 * : Record a real event in GA4 instead of only validating.
 	 *
 	 * ## EXAMPLES
 	 *     wp sebo-call-tracking test
+	 *     wp sebo-call-tracking test --duration=12 --call-status=completed
 	 *     wp sebo-call-tracking test --landing=https://sixlakesutah.com/lodges/
 	 */
 	public function test( array $args, array $assoc ): void {
@@ -64,7 +78,11 @@ class Sebo_CT_CLI {
 					'gclid'         => 'TEST',
 				),
 			),
-			'customData' => array( 'tracking_number' => 'Test Number Pool' ),
+			'customData' => array(
+				'tracking_number' => 'Test Number Pool',
+				'call_duration'   => (string) ( $assoc['duration'] ?? '' ),
+				'call_status'     => (string) ( $assoc['call-status'] ?? '' ),
+			),
 		);
 
 		// With "Only count calls from visitors to this site's domains" on, test

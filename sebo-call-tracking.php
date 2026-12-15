@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Sebo Call Tracking
  * Description:       Sends GoHighLevel number-pool calls to GA4 as a phone_call event, or only the leads that qualify as qualified_lead, tied to the caller's website session, so GA4 and Google Ads credit the right source.
- * Version:           1.4.0
+ * Version:           1.4.1
  * Plugin URI:        https://github.com/Sebo-Marketing/sebo-call-tracking
  * Requires at least: 6.4
  * Requires PHP:      8.1
@@ -44,6 +44,18 @@
  *    send qualified_lead when GHL reports the contact as qualified (a second
  *    workflow, posting to /qualified), dated back to the call so the visit
  *    and the ad click still get the credit. See inc/qualified.php.
+ *
+ * 7. Call length and status (1.4.1) come from Custom Data items on the GHL
+ *    workflow, since GHL's standard data has neither.
+ *
+ * 8. Each site chooses which calls count (1.4.1): every call, calls over a
+ *    length, first-time callers, or qualified leads. The first three all send
+ *    phone_call, so switching between them changes nothing in GA4 or Google
+ *    Ads. Calls that don't count go out under another name (phone_call_short,
+ *    phone_call_repeat), or not at all. When something is unknown (no length,
+ *    no contact ID), the call counts: a missing field never costs a
+ *    conversion. Who has called before is kept in its own small table, since
+ *    the log is pruned after 90 days.
  * ---------------------------------------------------------------------------
  *
  * @package SeboCallTracking
@@ -55,7 +67,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const SEBO_CT_VERSION = '1.4.0';
+const SEBO_CT_VERSION = '1.4.1';
 const SEBO_CT_FILE    = __FILE__;
 const SEBO_CT_DIR     = __DIR__;
 
@@ -66,7 +78,7 @@ const SEBO_CT_OPTION = 'sebo_call_tracking';
 const SEBO_CT_NS = 'sebo-call-tracking/v1';
 
 /** Database schema version; bump when inc/install.php changes. */
-const SEBO_CT_DB_VERSION = '1';
+const SEBO_CT_DB_VERSION = '2';
 
 foreach ( array( 'install', 'settings', 'sessions', 'ga4', 'webhook', 'qualified', 'admin' ) as $sebo_ct_module ) {
 	require_once SEBO_CT_DIR . '/inc/' . $sebo_ct_module . '.php';

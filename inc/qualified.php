@@ -2,7 +2,7 @@
 /**
  * POST /wp-json/sebo-call-tracking/v1/qualified?key=…
  *
- * For sites that send qualified leads ("Only qualified leads" or "Both").
+ * For sites where qualified leads are what counts.
  * A GHL workflow fires when a contact is marked qualified (for example when
  * the tag "qualified-lead" is added, by a person or by the lead labeler) and
  * posts the contact here. The plugin then sends a qualified_lead event:
@@ -78,7 +78,7 @@ function sebo_ct_first_call( int $blog_id, string $contact_id ): ?array {
 	global $wpdb;
 	$row = $wpdb->get_row( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->prepare(
-			'SELECT * FROM ' . sebo_ct_log_table() . " WHERE blog_id = %d AND contact_id = %s AND status IN ('held','sent') ORDER BY (created_at >= %s) DESC, id ASC LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+			'SELECT * FROM ' . sebo_ct_log_table() . " WHERE blog_id = %d AND contact_id = %s AND status IN ('held','sent','not-counted') ORDER BY (created_at >= %s) DESC, id ASC LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			$blog_id,
 			mb_substr( $contact_id, 0, 64 ),
 			gmdate( 'Y-m-d H:i:s', time() - SEBO_CT_BACKDATE_LIMIT )
@@ -135,8 +135,8 @@ function sebo_ct_process_qualified( array $payload, bool $validate = false, ?int
 	if ( ! $blog_id ) {
 		return $log( 'no-site', array( 'host' => $contact['host'] ) );
 	}
-	if ( 'every' === sebo_ct_mode( $blog_id ) ) {
-		// This site sends every call as it comes in; nothing to add.
+	if ( 'qualified' !== sebo_ct_count( sebo_ct_site_settings( $blog_id ) ) ) {
+		// This site counts calls as they come in; nothing to add.
 		return $log( 'qualified-off', array() );
 	}
 	if ( '' === $contact['contact_id'] ) {

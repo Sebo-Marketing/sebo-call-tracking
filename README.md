@@ -2,9 +2,9 @@
 
 Sends GoHighLevel number-pool calls to GA4 as a `phone_call` event, attached to
 the caller's website session, so GA4 reports the call under the right source
-and Google Ads can credit it through a GA4 conversion import. For clients
-billed per qualified lead, it can instead send only the leads that qualify, as
-`qualified_lead` (see [Qualified leads](#qualified-leads)).
+and Google Ads can credit it through a GA4 conversion import. Each site chooses
+[which calls count](#which-calls-count): all of them, calls over a certain
+length, first-time callers, or only qualified leads.
 
 For clients whose calls come through GHL number pools. Clients on CallRail
 don't need it: CallRail has its own GA4 and Google Ads integrations.
@@ -31,29 +31,66 @@ This plugin fills the gap:
    GA4 property, and sends `phone_call` with the Measurement Protocol:
    `session_id`, `engagement_time_msec`, and the custom parameters
    `call_source`, `call_medium`, `call_campaign`, `call_landing_page`,
-   `tracking_number` and `gclid`, all from the same visit.
+   `tracking_number` and `gclid`, all from the same visit, plus `call_length`
+   and `call_status` when the workflow sends them (below).
 
-**Call value.** Settings > Call Tracking has a *Call value* and currency
-(blank: none). Every call then carries GA4's `value` and `currency`, which the
-key event and a Google Ads import ("use the value from Google Analytics")
+**Conversion value.** Settings > Call Tracking has a *Conversion value* and
+currency (blank: none). Each call or lead that counts then carries GA4's `value`
+and `currency`, which the key event and a Google Ads import ("use the value from Google Analytics")
 pick up. A GHL workflow can set it per call instead, with Custom Data items
 `value` (e.g. `250`) and `currency` (e.g. `USD`); those win over the setting.
+
+**Call length and status** (1.4.1). GHL's standard webhook data has neither, so
+the workflow adds them as Custom Data items, `call_duration` (Phone Call
+Duration, in seconds) and `call_status` (Phone Call Status). GA4 gets:
+
+- `call_length`, a range: `Under 30 sec`, `30-59 sec`, `1-2 min`, `2-5 min`,
+  `5-10 min`, `Over 10 min`. The exact seconds stay in the plugin's log.
+- `call_status`: `answered`, `missed` (no answer, busy, canceled, failed) or
+  `voicemail`. `answered` means GHL's call connected: if the client's own phone
+  sends a forwarded call to its voicemail, GHL still reports it as completed.
+
+The event is dated to the start of the call (arrival less its length).
 
 A caller with no recorded website visit (they found the number elsewhere) is
 logged but not sent: GA4 needs a client ID, and a made-up one would invent a
 visitor.
 
+## Which calls count
+
+**Settings > Call Tracking > Which calls should count as conversions?**, per
+site. The page then shows only the fields and setup steps for that choice.
+
+| Choice | Counts | Calls that don't count |
+|---|---|---|
+| **All calls** (default) | every call: `phone_call` | |
+| **Calls over a certain length** | answered calls at least the minimum long (60 seconds unless set): `phone_call` | `phone_call_short` |
+| **First-time callers** | each person's first answered call (with an optional minimum length): `phone_call` | `phone_call_repeat`, `phone_call_short` |
+| **Qualified leads** | leads GHL marks as qualified: `qualified_lead` | every call: `phone_call` |
+
+- **Also send the calls that don't count** (on by default) sends them under the
+  name in the last column, with no value. Off, they are only logged; with
+  qualified leads, each call is held until its lead qualifies.
+- The first three choices all count as `phone_call`, so switching between them
+  changes nothing in GA4 or Google Ads.
+- **Unknown means it counts.** A call without a length, status or contact ID is
+  never demoted: a missing field shouldn't cost a conversion.
+- **Who has called before** is kept per site in its own table (GHL contact IDs
+  only, not pruned), whichever choice is on, so the history is there when a
+  site switches. A missed call, or one under the minimum, doesn't use up
+  someone's first call. A contact created in GHL before the plugin started
+  recording calls (`date_created` in the webhook) isn't a first-time caller,
+  even if they were only a form lead until now.
+- Sites from before 1.4.1 keep what they had: *Every call* is All calls, *Only
+  qualified leads* is Qualified leads with other calls off, *Both* is Qualified
+  leads with other calls on.
+
 ## Qualified leads
 
 Whether a call was a real lead is known only after someone (or the lead
-labeler) has heard it, by when the caller's visit is over. **Settings > Call
-Tracking > Send to GA4** chooses, per site:
-
-| Setting | On each call | When GHL marks the contact qualified |
-|---|---|---|
-| **Every call** (default; as before 1.4.0) | `phone_call` sent | nothing |
-| **Only qualified leads** | held: logged with the visit it came from | `qualified_lead` sent |
-| **Both** | `phone_call` sent (no value) | `qualified_lead` sent |
+labeler) has heard it, by when the caller's visit is over. So with **Qualified
+leads**, the plugin keeps each call with the visit it came from, and sends
+`qualified_lead` when GHL marks the contact qualified.
 
 The qualified step is a second GHL workflow: trigger **Contact Tag**, Tag Added
 `qualified-lead` (whoever adds it: a person reviewing calls, or the lead
@@ -72,14 +109,13 @@ same key).
   contact's latest visit on GHL's record, now, with `lead_type` `form`.
 - **Each contact is sent once per site**, however often the tag is added: only
   a lead's first qualification counts, matching per-lead billing.
-- The **call value** goes with the event that counts: with qualified leads on,
-  only `qualified_lead` carries it. Custom Data items `value`, `currency` and
-  `lead_type` on the qualified workflow override.
+- Only `qualified_lead` carries the conversion value. Custom Data items `value`,
+  `currency` and `lead_type` on the qualified workflow override.
 
 In GA4 add `qualified_lead` as a key event and `lead_type` as a custom
 dimension (Lead type). In Google Ads import `qualified_lead` and make it the
-**primary** conversion; with **Both**, set `phone_call` to secondary, so bidding
-optimizes for leads that qualify.
+**primary** conversion; if `phone_call` is imported too, make it secondary, so
+bidding optimizes for leads that qualify.
 
 `wp sebo-call-tracking qualify` checks a made-up form lead against GA4's
 debug endpoint; `--contact=<GHL contact ID>` runs a logged call through it, and
@@ -96,9 +132,20 @@ debug endpoint; `--contact=<GHL contact ID>` runs a logged call through it, and
 3. **GHL**: Automation > Workflows > new workflow. Trigger **Call Details**,
    Call Direction is Incoming (filter by number pool if the location has
    several). Action **Webhook**, POST, to the URL shown on the settings page.
-   Optional Custom Data item `tracking_number` (the pool's name) is passed to
-   GA4.
-4. **GA4** (about 5 minutes, in each property that receives calls):
+   Custom Data items (values from the merge-field menu's *Phone Call* group):
+
+     | Key | Value |
+     |---|---|
+     | `call_duration` | Phone Call Duration |
+     | `call_status` | Phone Call Status |
+     | `call_start_time` | Phone Call Start Time (tells a quick call back from a duplicate delivery) |
+     | `tracking_number` | the pool's name, or Phone Call To |
+
+   A workflow test run sends the call fields blank; only a real call fills them
+   in. Don't add the caller's number: it isn't used.
+4. **GA4**, in each property that receives calls. Make these changes yourself
+   (about 5 minutes), or ask Claude to make them for you with the Sebo Google MCP
+   (the "Sebo Google Ads, GA4 and Tag Manager" connector):
    - Admin > Key events > New key event: `phone_call` (it can be created
      before the first call arrives).
    - Admin > Custom definitions > Create custom dimension, scope **Event**:
@@ -110,6 +157,8 @@ debug endpoint; `--contact=<GHL contact ID>` runs a logged call through it, and
      | Call campaign | `call_campaign` |
      | Call landing page | `call_landing_page` |
      | Tracking number | `tracking_number` |
+     | Call length | `call_length` |
+     | Call status | `call_status` |
      | Lead type (qualified leads) | `lead_type` |
 5. **Google Ads**: Goals > Conversions > New conversion action > Import >
    Google Analytics 4 properties > Web > `phone_call`. The GA4 property must be
@@ -154,7 +203,8 @@ landing-page domains that belong to the site. Off by default.
 
 Shows the webhook URL (it contains the key, so keep it out of screenshots),
 the GA4 properties (saved API secrets show as dots), and the last 30 calls:
-result, source, and whether a session was matched for each property.
+result, call length and status, source, and whether a session was matched for
+each property.
 
 ## WP-CLI
 
@@ -171,12 +221,13 @@ The webhook also accepts `&validate=1` to check against GA4's debug endpoint.
 
 ## Data
 
-Two network-wide tables: `{prefix}sebo_ct_sessions` (client ID, stream,
+Three network-wide tables: `{prefix}sebo_ct_sessions` (client ID, stream,
 session ID, last seen; kept 30 days) and `{prefix}sebo_ct_log` (one row per
-call or qualified lead, with the visit it was credited to: source, landing page
+call or qualified lead, with its length and status and the visit it was credited to: source, landing page
 without its query string, gclid, session IDs; no personal details beyond the
-GHL contact ID; kept 90 days). A daily
-cron prunes both.
+GHL contact ID; kept 90 days), and `{prefix}sebo_ct_callers` (the GHL contact
+IDs that have called each site, and when first; kept). A daily cron prunes the
+first two.
 
 ## Updates
 
