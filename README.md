@@ -218,15 +218,21 @@ debug endpoint; `--contact=<GHL contact ID>` runs a logged call through it, and
      | Call status | `call_status` |
      | Lead type (qualified leads) | `lead_type` |
 5. **Google Ads** ([directly](#google-ads-directly)):
-   - In Google Ads, create a new conversion action: Goals > Conversions > New
-     conversion action > Import > CRMs, files, or other data sources > Track
-     conversions from clicks. Name it *Qualified Lead* (calls and forms) or *Phone
-     Call*, after what the site counts. Set Count to *Every*, or some iPhone clicks
-     are refused; the plugin already leaves out duplicates.
+   - In Google Ads, create a new conversion action: Goals > Create conversion
+     action. Tick only *Conversions offline*, then Edit data sources > *Skip this
+     step and set up a data source later*. Confirm the data policy statement, then
+     Done and Save and continue.
+   - Choose the category *Qualified lead* (calls and forms) or *Phone call lead*,
+     after what the site counts, then Edit settings. Name it *Qualified Lead* or
+     *Phone Call*, and set Count to *Every*, or some iPhone clicks are refused; the
+     plugin already leaves out duplicates. Then Done, Save and continue, Finish.
+   - Google makes it primary. On the Goals page, choose Edit goal > Conversion
+     action optimization and set it to *Secondary* until it has data. The goal may
+     say Misconfigured meanwhile.
    - In the Sebo Client Hub, Data setup > Ads conversions, choose the account and
      the new conversion, and copy the key into Settings > Call Tracking > Google Ads.
-   - Make it primary, and any other conversion that counts the same calls or forms
-     secondary.
+   - Once it is receiving conversions, make it primary, and any other conversion
+     that counts the same calls or forms secondary.
 
    Without the Hub, import from GA4 instead: Goals > Conversions > New conversion
    action > Import > Google Analytics 4 properties > Web > `phone_call` (or

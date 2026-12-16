@@ -339,10 +339,12 @@ function sebo_ct_render_setup( string $scope ): void {
 			<?php if ( $site ) : ?>
 			send conversions straight to Google Ads, without importing them from GA4.
 			<ol style="list-style:lower-alpha;margin:8px 0 0 20px">
-				<li>In Google Ads, create a new conversion action: Goals &gt; Conversions &gt; New conversion action &gt; Import &gt; CRMs, files, or other data sources &gt; Track conversions from clicks. <span data-ct-for="every length first">Name it <em>Phone Call</em>, with the category Phone call lead.</span><span data-ct-for="qualified">Name it <em>Qualified Lead</em>, with the category Qualified lead. It covers both calls and forms.</span> Set Count to <em>Every</em>: some iPhone clicks are refused otherwise, and the plugin already leaves out duplicates.</li>
+				<li>In Google Ads, open the client's account and create a new conversion action: Goals &gt; Create conversion action. Tick only <em>Conversions offline</em>, then Edit data sources &gt; <em>Skip this step and set up a data source later</em>. Confirm Google's data policy statement, then Done and Save and continue.</li>
+				<li>Choose the category <span data-ct-for="every length first"><em>Phone call lead</em> (under See all if it isn't listed)</span><span data-ct-for="qualified"><em>Qualified lead</em></span>, then Edit settings. Name it <span data-ct-for="every length first"><em>Phone Call</em></span><span data-ct-for="qualified"><em>Qualified Lead</em>; it covers both calls and forms</span>. Set Count to <em>Every</em>: some iPhone clicks are refused otherwise, and the plugin already leaves out duplicates. Then Done, Save and continue, and Finish.</li>
+				<li>Google makes the new conversion primary, so campaigns would bid on it before it has any data. On the Goals page, choose Edit goal beside its goal &gt; Conversion action optimization, set it to <em>Secondary</em> and save. The goal may then say Misconfigured, which is expected for now.</li>
 				<li>In the <a href="<?php echo esc_url( sebo_ct_hub_url() . '/data/ads-conversions' ); ?>" target="_blank" rel="noopener">Sebo Client Hub</a>, Data setup &gt; Ads conversions, choose the Google Ads account and the new conversion. It shows a key once.</li>
 				<li>Paste the key under <a href="#sebo-ct-ads">Google Ads</a> above and save.</li>
-				<li>In Google Ads, make the new conversion primary, and any other conversion that counts the same <span data-ct-for="every length first">calls</span><span data-ct-for="qualified">calls or forms</span> secondary, so nothing counts twice.</li>
+				<li>Once it is receiving conversions, go back to Edit goal and make it primary, and any other conversion that counts the same <span data-ct-for="every length first">calls</span><span data-ct-for="qualified">calls or forms</span> secondary, so nothing counts twice.</li>
 			</ol>
 			<?php else : ?>
 			set on each site, under its own Settings &gt; Call Tracking.

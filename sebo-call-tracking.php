@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       Sebo Call Tracking
  * Description:       Sends GoHighLevel number-pool calls to GA4 as a phone_call event, or only the leads that qualify (calls and forms) as qualified_lead, tied to the person's website session, so GA4 and Google Ads credit the right source. Can also send them straight to Google Ads.
- * Version:           1.5.1
+ * Version:           1.5.2
  * Plugin URI:        https://github.com/Sebo-Marketing/sebo-call-tracking
  * Requires at least: 6.4
  * Requires PHP:      8.1
@@ -75,7 +75,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const SEBO_CT_VERSION = '1.5.1';
+const SEBO_CT_VERSION = '1.5.2';
 const SEBO_CT_FILE    = __FILE__;
 const SEBO_CT_DIR     = __DIR__;
 
