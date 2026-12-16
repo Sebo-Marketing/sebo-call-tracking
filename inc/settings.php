@@ -24,6 +24,8 @@
  *   mode          Before 1.4.1, in place of count and send_others: 'every',
  *                 'qualified', or 'both' (qualified, with every call sent too).
  *   qualified_event GA4 event for a qualified lead, default qualified_lead.
+ *   new_leads     '1' to send generate_lead with every call that goes to GA4
+ *                 as event_name, for GA4's Lead acquisition report.
  *   call_value    Value (blank: none) and currency, default USD, sent with the
  *                 event that counts. A GHL Custom Data item "value" (and
  *                 "currency") overrides them.
@@ -57,6 +59,7 @@ function sebo_ct_defaults(): array {
 		'event_name'      => 'phone_call',
 		'min_seconds'     => '',
 		'qualified_event' => 'qualified_lead',
+		'new_leads'       => '',
 		'call_value'      => '',
 		'currency'        => 'USD',
 		'ads_key'         => '',

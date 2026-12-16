@@ -218,6 +218,23 @@ $ev = $GLOBALS['sent'][1]['events'][0];
 t( 'both: qualified_lead later, with value', 'qualified' === $r['status'] && 'qualified_lead' === $ev['name'] && 250.0 === (float) $ev['params']['value'] );
 t( 'both: same session', 1765700005 === $ev['params']['session_id'] );
 
+// --- generate_lead beside each phone_call (1.6.0).
+$names = static fn(): array => array_column( $GLOBALS['sent'][0]['events'], 'name' );
+settings( array( 'count' => 'qualified', 'send_others' => '1', 'new_leads' => '1' ) );
+$r = sebo_ct_process_call( call( 'n1', '555555555.1765700000' ) );
+t( 'new lead: both events, one request', 'sent' === $r['status'] && 1 === count( $GLOBALS['sent'] ) && array( 'phone_call', 'generate_lead' ) === $names() );
+$ev = $GLOBALS['sent'][0]['events'];
+t( 'new lead: same visit, lead type', 'call' === $ev[1]['params']['lead_type'] && ( $ev[0]['params']['session_id'] ?? 0 ) === ( $ev[1]['params']['session_id'] ?? 0 ) );
+$r = sebo_ct_process_qualified( array( 'contact_id' => 'n1' ), false, 1 );
+t( 'new lead: not sent again when it qualifies', 1 === count( $GLOBALS['sent'][1]['events'] ) );
+settings( array( 'count' => 'every', 'new_leads' => '1', 'call_value' => '50' ) );
+sebo_ct_process_call( call( 'n2', '555555555.1765700000' ) );
+$ev = $GLOBALS['sent'][0]['events'];
+t( 'new lead: value only on phone_call', 50.0 === (float) $ev[0]['params']['value'] && ! isset( $ev[1]['params']['value'], $ev[1]['params']['currency'] ) );
+settings( array( 'count' => 'every' ) );
+sebo_ct_process_call( call( 'n3', '555555555.1765700000' ) );
+t( 'new lead: off by default', array( 'phone_call' ) === $names() );
+
 // --- Call length and status (1.4.1).
 foreach ( array( '86' => 86, ' 0 ' => 0, '86.4' => 86, '12 seconds' => 12, '1:26' => 86, '1:01:05' => 3665, '' => null, '{{phone_call.duration}}' => null, '-5' => null, 'abc' => null ) as $raw => $want ) {
 	t( "seconds: '$raw'", $want === sebo_ct_parse_seconds( (string) $raw ) );

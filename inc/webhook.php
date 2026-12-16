@@ -407,7 +407,14 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 		$call['value'] = null;
 	}
 
-	$sent = sebo_ct_send_all( $call, $destinations, $event_name, $sessions, array(), $validate );
+	// GA4's lead reports count only Google's own event names. Google's "create
+	// event" rules don't run on events from a server, so it's sent from here.
+	$new_lead = '1' === (string) $site['new_leads'] && '' === $why;
+	if ( $new_lead ) {
+		$held['also'] = 'generate_lead';
+	}
+
+	$sent = sebo_ct_send_all( $call, $destinations, $event_name, $sessions, array(), $validate, $new_lead );
 
 	// Google Ads gets only what counts.
 	$to_ads = array();
@@ -431,15 +438,23 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 }
 
 /**
- * Send one event to each destination.
+ * Send one event to each destination, with $new_lead a generate_lead beside it
+ * (no value: the event that counts carries it).
  *
  * @return array{ok: bool, results: array}
  */
-function sebo_ct_send_all( array $call, array $destinations, string $event_name, ?array $sessions, array $more, bool $validate ): array {
+function sebo_ct_send_all( array $call, array $destinations, string $event_name, ?array $sessions, array $more, bool $validate, bool $new_lead = false ): array {
 	$results = array();
 	$all_ok  = true;
 	foreach ( $destinations as $dest ) {
 		$built  = sebo_ct_ga4_body( $call, $dest, $event_name, $sessions, $more );
+		if ( $new_lead ) {
+			$also           = $built['body']['events'][0];
+			$also['name']   = 'generate_lead';
+			$also['params'] = array( 'lead_type' => 'call' ) + array_diff_key( $also['params'], array( 'value' => 0, 'currency' => 0 ) );
+
+			$built['body']['events'][] = $also;
+		}
 		$sent   = sebo_ct_ga4_send( $dest, $built['body'], $validate );
 		$all_ok = $all_ok && $sent['ok'];
 

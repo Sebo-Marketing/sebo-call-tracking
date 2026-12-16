@@ -111,6 +111,7 @@ function sebo_ct_save_site(): void {
 	unset( $settings['mode'] ); // Before 1.4.1.
 	$settings['event_name']   = sebo_ct_event_name( sanitize_text_field( wp_unslash( $_POST['sebo_ct_event'] ?? '' ) ), 'phone_call' );
 	$settings['qualified_event'] = sebo_ct_event_name( sanitize_text_field( wp_unslash( $_POST['sebo_ct_qualified_event'] ?? '' ) ), 'qualified_lead' );
+	$settings['new_leads']    = empty( $_POST['sebo_ct_new_leads'] ) ? '' : '1';
 	$min                      = sebo_ct_min_seconds( array( 'count' => 'length' === $settings['count'] ? 'length' : 'first', 'min_seconds' => sanitize_text_field( wp_unslash( $_POST['sebo_ct_min_seconds'] ?? '' ) ) ) );
 	$settings['min_seconds']  = $min ? (string) $min : '';
 	$value                    = sebo_ct_parse_value( wp_unslash( $_POST['sebo_ct_value'] ?? '' ) );
@@ -395,7 +396,8 @@ function sebo_ct_render_site_page(): void {
 			);
 			// Opened when something in it has been changed.
 			$advanced = '' !== trim( (string) $settings['hostnames'] ) || '1' === (string) $settings['own_only']
-				|| 'phone_call' !== $settings['event_name'] || 'qualified_lead' !== $settings['qualified_event'];
+				|| 'phone_call' !== $settings['event_name'] || 'qualified_lead' !== $settings['qualified_event']
+				|| '1' === (string) $settings['new_leads'];
 			?>
 			<style>
 				.sebo-ct [hidden] { display: none !important; }
@@ -472,6 +474,11 @@ function sebo_ct_render_site_page(): void {
 					<th scope="row">Event names</th>
 					<td><p><input type="text" id="sebo_ct_event" name="sebo_ct_event" value="<?php echo esc_attr( $settings['event_name'] ); ?>" class="regular-text"> <label for="sebo_ct_event">a call</label></p>
 						<p data-ct-for="qualified"><input type="text" id="sebo_ct_qualified_event" name="sebo_ct_qualified_event" value="<?php echo esc_attr( $settings['qualified_event'] ); ?>" class="regular-text"> <label for="sebo_ct_qualified_event">a qualified lead</label></p></td>
+				</tr>
+				<tr>
+					<th scope="row">GA4's lead reports</th>
+					<td><label><input type="checkbox" name="sebo_ct_new_leads" value="1" <?php checked( '1', (string) $settings['new_leads'] ); ?>> Also send each <code><?php echo esc_html( $event ); ?></code> as <code>generate_lead</code></label>
+						<p class="description">GA4's Lead acquisition report counts only Google's own event names: <code>generate_lead</code> for new leads and <code>qualify_lead</code> for qualified ones. Tick this for calls, and set the qualified lead name above to <code>qualify_lead</code>. For forms, add a rule in GA4 under Admin &gt; Events that creates <code>generate_lead</code> from the form's event. Don't make <code>generate_lead</code> a key event if <code><?php echo esc_html( $event ); ?></code> or the form's event is one, or each lead counts twice.</p></td>
 				</tr>
 				<tr>
 					<th scope="row">Shared number pool</th>

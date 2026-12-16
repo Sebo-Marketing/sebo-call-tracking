@@ -100,6 +100,13 @@ site. The page then shows only the fields and setup steps for that choice.
 - **Also send the calls that don't count** (on by default) sends them under the
   name in the last column, with no value. Off, they are only logged; with
   qualified leads, each call is held until its lead qualifies.
+- **GA4's lead reports** (Advanced, off by default) sends `generate_lead` beside
+  each `phone_call`, with no value and `lead_type` = `call`. GA4's Lead
+  acquisition report counts only Google's names: `generate_lead`, and
+  `qualify_lead` (type it as the qualified lead's event name). A GA4 "create
+  event" rule can't do this for calls, since rules skip events sent from a
+  server; use one for the form's event. Don't make `generate_lead` a key event
+  too, or each lead counts twice.
 - The first three choices all count as `phone_call`, so switching between them
   changes nothing in GA4 or Google Ads.
 - **Unknown means it counts.** A call without a length, status or contact ID is
