@@ -83,7 +83,7 @@ each one, then checks that Google credited it. GA4 gets its events as before.
 
 **Only one primary conversion should count a call or form.** When this is on, make
 any other conversion that counts the same ones secondary, such as a GA4 import of
-`phone_call` or `qualified_lead`.
+`phone_call` or `qualify_lead`.
 
 ## Which calls count
 
@@ -95,7 +95,7 @@ site. The page then shows only the fields and setup steps for that choice.
 | **All calls** (default) | every call: `phone_call` | |
 | **Calls over a certain length** | answered calls at least the minimum long (60 seconds unless set): `phone_call` | `phone_call_short` |
 | **First-time callers** | each person's first answered call (with an optional minimum length): `phone_call` | `phone_call_repeat`, `phone_call_short` |
-| **Qualified leads** | leads GHL marks as qualified: `qualified_lead` | every call: `phone_call` |
+| **Qualified leads** | leads GHL marks as qualified: `qualify_lead` | every call: `phone_call` |
 
 - **Also send the calls that don't count** (on by default) sends them under the
   name in the last column, with no value. Off, they are only logged; with
@@ -103,7 +103,8 @@ site. The page then shows only the fields and setup steps for that choice.
 - **GA4's lead reports** (Advanced, off by default) sends `generate_lead` beside
   each `phone_call`, with no value and `lead_type` = `call`. GA4's Lead
   acquisition report counts only Google's names: `generate_lead`, and
-  `qualify_lead` (type it as the qualified lead's event name). A GA4 "create
+  `qualify_lead` (the default; before 1.6.1 it was `qualified_lead`, which a
+  site that saved its settings keeps). A GA4 "create
   event" rule can't do this for calls, since rules skip events sent from a
   server; use one for the form's event. Don't make `generate_lead` a key event
   too, or each lead counts twice.
@@ -126,7 +127,7 @@ site. The page then shows only the fields and setup steps for that choice.
 Whether a call was a real lead is known only after someone (or the lead
 labeler) has heard it, by when the caller's visit is over. So with **Qualified
 leads**, the plugin keeps each call with the visit it came from, and sends
-`qualified_lead` when GHL marks the contact qualified.
+`qualify_lead` when GHL marks the contact qualified.
 
 The qualified step is a second GHL workflow: trigger **Contact Tag**, Tag Added
 `qualified-lead` (whoever adds it: a person reviewing calls, or the lead
@@ -150,7 +151,7 @@ same key).
   record, now, with `lead_type` `form`.
 - **Each contact is sent once per site**, however often they call or the tag is
   added: only a lead's first qualification counts, matching per-lead billing.
-- Only `qualified_lead` carries the conversion value. Custom Data items `value`,
+- Only `qualify_lead` carries the conversion value. Custom Data items `value`,
   `currency` and `lead_type` on the qualified workflow override.
 
 ### Website forms
@@ -176,7 +177,7 @@ this is set up.
 
 ### In GA4 and Google Ads
 
-In GA4 add `qualified_lead` as a key event and `lead_type` as a custom
+In GA4 add `qualify_lead` as a key event and `lead_type` as a custom
 dimension (Lead type). In Google Ads make the conversion for qualified leads the
 **primary** one; if `phone_call` is imported too, make it secondary, so
 bidding optimizes for leads that qualify.
@@ -243,7 +244,7 @@ debug endpoint; `--contact=<GHL contact ID>` runs a logged call through it, and
 
    Without the Hub, import from GA4 instead: Goals > Conversions > New conversion
    action > Import > Google Analytics 4 properties > Web > `phone_call` (or
-   `qualified_lead`). The GA4 property must be linked to the Ads account.
+   `qualify_lead`). The GA4 property must be linked to the Ads account.
 
 ### Multisite
 

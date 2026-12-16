@@ -110,7 +110,7 @@ function sebo_ct_save_site(): void {
 	$settings['send_others']  = empty( $_POST['sebo_ct_send_others'] ) ? '' : '1';
 	unset( $settings['mode'] ); // Before 1.4.1.
 	$settings['event_name']   = sebo_ct_event_name( sanitize_text_field( wp_unslash( $_POST['sebo_ct_event'] ?? '' ) ), 'phone_call' );
-	$settings['qualified_event'] = sebo_ct_event_name( sanitize_text_field( wp_unslash( $_POST['sebo_ct_qualified_event'] ?? '' ) ), 'qualified_lead' );
+	$settings['qualified_event'] = sebo_ct_event_name( sanitize_text_field( wp_unslash( $_POST['sebo_ct_qualified_event'] ?? '' ) ), 'qualify_lead' );
 	$settings['new_leads']    = empty( $_POST['sebo_ct_new_leads'] ) ? '' : '1';
 	$min                      = sebo_ct_min_seconds( array( 'count' => 'length' === $settings['count'] ? 'length' : 'first', 'min_seconds' => sanitize_text_field( wp_unslash( $_POST['sebo_ct_min_seconds'] ?? '' ) ) ) );
 	$settings['min_seconds']  = $min ? (string) $min : '';
@@ -284,6 +284,10 @@ function sebo_ct_render_log( ?int $blog_id ): void {
  */
 function sebo_ct_render_setup( string $scope ): void {
 	$site = 'site' === $scope;
+	// The names this site really sends, so the steps never disagree with its settings.
+	$names     = $site ? sebo_ct_site_settings() : sebo_ct_defaults();
+	$event     = sebo_ct_event_name( $names['event_name'], 'phone_call' );
+	$qualified = sebo_ct_event_name( $names['qualified_event'], 'qualify_lead' );
 	?>
 	<h2>Setup</h2>
 	<ol>
@@ -315,11 +319,12 @@ function sebo_ct_render_setup( string $scope ): void {
 		<li><strong>GA4</strong>, in each property that receives calls. Make these changes yourself (about 5 minutes), or ask Claude to make them for you with the Sebo Google MCP (the &ldquo;Sebo Google Ads, GA4 and Tag Manager&rdquo; connector):
 			<ul style="list-style:disc;margin:8px 0 0 20px">
 				<?php if ( $site ) : ?>
-				<li data-ct-for="every length first">Admin &gt; Key events &gt; New key event: <code>phone_call</code>. It can be created before the first call arrives.</li>
-				<li data-ct-for="qualified">Admin &gt; Key events &gt; New key event: <code>qualified_lead</code>. It can be created before the first lead arrives.</li>
+				<li data-ct-for="every length first">Admin &gt; Key events &gt; New key event: <code><?php echo esc_html( $event ); ?></code>. It can be created before the first call arrives.</li>
+				<li data-ct-for="qualified">Admin &gt; Key events &gt; New key event: <code><?php echo esc_html( $qualified ); ?></code>. It can be created before the first lead arrives.</li>
 				<?php else : ?>
-				<li>Admin &gt; Key events &gt; New key event: <code>phone_call</code>, and <code>qualified_lead</code> if any site counts qualified leads. They can be created before the first one arrives.</li>
+				<li>Admin &gt; Key events &gt; New key event: <code><?php echo esc_html( $event ); ?></code>, and <code><?php echo esc_html( $qualified ); ?></code> if any site counts qualified leads (or the names set on that site). They can be created before the first one arrives.</li>
 				<?php endif; ?>
+				<li>Optional, to fill in New leads on GA4's Lead acquisition report: for calls, tick <em>GA4's lead reports</em> under <?php echo $site ? 'Advanced, above' : 'Advanced in each site\'s settings'; ?>. For forms, Admin &gt; Events &gt; Create event: <code>generate_lead</code>, where <code>event_name</code> equals the form's event. Leave <code>generate_lead</code> out of the key events, or each lead counts twice.</li>
 				<li>Admin &gt; Custom definitions &gt; Create custom dimension, scope <strong>Event</strong>, one for each row:</li>
 			</ul>
 			<table class="widefat striped" style="max-width:480px;margin:8px 0 0 20px">
@@ -364,7 +369,7 @@ function sebo_ct_render_site_page(): void {
 		<?php if ( isset( $_GET['updated'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification ?>
 			<div class="notice notice-success is-dismissible"><p>Settings saved.</p></div>
 		<?php endif; ?>
-		<p>Sends GoHighLevel number-pool calls to GA4 as a <code>phone_call</code> event, or only the leads that qualify as <code>qualified_lead</code>, attached to the caller's website session.</p>
+		<p>Sends GoHighLevel number-pool calls to GA4 as a <code><?php echo esc_html( sebo_ct_event_name( $settings['event_name'], 'phone_call' ) ); ?></code> event, or only the leads that qualify as <code><?php echo esc_html( sebo_ct_event_name( $settings['qualified_event'], 'qualify_lead' ) ); ?></code>, attached to the caller's website session.</p>
 
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<input type="hidden" name="action" value="sebo_ct_save">
@@ -396,7 +401,7 @@ function sebo_ct_render_site_page(): void {
 			);
 			// Opened when something in it has been changed.
 			$advanced = '' !== trim( (string) $settings['hostnames'] ) || '1' === (string) $settings['own_only']
-				|| 'phone_call' !== $settings['event_name'] || 'qualified_lead' !== $settings['qualified_event']
+				|| 'phone_call' !== $settings['event_name'] || 'qualify_lead' !== $settings['qualified_event']
 				|| '1' === (string) $settings['new_leads'];
 			?>
 			<style>
@@ -478,7 +483,7 @@ function sebo_ct_render_site_page(): void {
 				<tr>
 					<th scope="row">GA4's lead reports</th>
 					<td><label><input type="checkbox" name="sebo_ct_new_leads" value="1" <?php checked( '1', (string) $settings['new_leads'] ); ?>> Also send each <code><?php echo esc_html( $event ); ?></code> as <code>generate_lead</code></label>
-						<p class="description">GA4's Lead acquisition report counts only Google's own event names: <code>generate_lead</code> for new leads and <code>qualify_lead</code> for qualified ones. Tick this for calls, and set the qualified lead name above to <code>qualify_lead</code>. For forms, add a rule in GA4 under Admin &gt; Events that creates <code>generate_lead</code> from the form's event. Don't make <code>generate_lead</code> a key event if <code><?php echo esc_html( $event ); ?></code> or the form's event is one, or each lead counts twice.</p></td>
+						<p class="description">GA4's Lead acquisition report counts only Google's own event names: <code>generate_lead</code> for new leads and <code>qualify_lead</code> for qualified ones. Tick this for calls, and keep the qualified lead name above as <code>qualify_lead</code>. For forms, add a rule in GA4 under Admin &gt; Events that creates <code>generate_lead</code> from the form's event. Don't make <code>generate_lead</code> a key event if <code><?php echo esc_html( $event ); ?></code> or the form's event is one, or each lead counts twice.</p></td>
 				</tr>
 				<tr>
 					<th scope="row">Shared number pool</th>

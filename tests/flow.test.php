@@ -150,7 +150,7 @@ $r = sebo_ct_process_qualified( array( 'contact_id' => 'c2', 'customData' => arr
 t( 'qualified: sent', 'qualified' === $r['status'] && 1 === count( $GLOBALS['sent'] ) );
 $body = $GLOBALS['sent'][0];
 $ev   = $body['events'][0];
-t( 'qualified: event name', 'qualified_lead' === $ev['name'] );
+t( 'qualified: event name', 'qualify_lead' === $ev['name'] );
 t( 'qualified: client ID from the call', '222222222.1765700000' === $body['client_id'] );
 t( 'qualified: session of the call, not the later visit', 1765700002 === $ev['params']['session_id'] );
 t( 'qualified: dated to the call', (int) ( $held_time * 1000000 ) === $body['timestamp_micros'] );
@@ -215,7 +215,7 @@ $ev = $GLOBALS['sent'][0]['events'][0];
 t( 'both: phone_call now, no value', 'sent' === $r['status'] && 'phone_call' === $ev['name'] && ! isset( $ev['params']['value'] ) );
 $r = sebo_ct_process_qualified( array( 'contact_id' => 'c6' ), false, 1 );
 $ev = $GLOBALS['sent'][1]['events'][0];
-t( 'both: qualified_lead later, with value', 'qualified' === $r['status'] && 'qualified_lead' === $ev['name'] && 250.0 === (float) $ev['params']['value'] );
+t( 'both: qualify_lead later, with value', 'qualified' === $r['status'] && 'qualify_lead' === $ev['name'] && 250.0 === (float) $ev['params']['value'] );
 t( 'both: same session', 1765700005 === $ev['params']['session_id'] );
 
 // --- generate_lead beside each phone_call (1.6.0).
@@ -305,10 +305,10 @@ t( 'minimum: follows a custom event name', 'ghl_call_short' === $ev['name'] );
 
 // Held calls: a short one is held too, and its details go with the lead.
 [ $r ] = $run( array( 'count' => 'qualified', 'send_others' => '', 'min_seconds' => '60' ), array( 'call_duration' => '45', 'call_status' => 'completed' ) );
-t( 'qualified: short call held', 'held' === $r['status'] && 'qualified_lead' === $r['event'] );
+t( 'qualified: short call held', 'held' === $r['status'] && 'qualify_lead' === $r['event'] );
 sebo_ct_process_qualified( array( 'contact_id' => "L$k" ), false, 1 );
 $ev = $GLOBALS['sent'][0]['events'][0];
-t( 'qualified: carries length and status', 'qualified_lead' === $ev['name'] && '30-59 sec' === $ev['params']['call_length'] && 'answered' === $ev['params']['call_status'] );
+t( 'qualified: carries length and status', 'qualify_lead' === $ev['name'] && '30-59 sec' === $ev['params']['call_length'] && 'answered' === $ev['params']['call_status'] );
 // A call held by 1.4.0, before the update: no length on record.
 $run( array( 'mode' => 'qualified' ), array() );
 $i = array_key_last( $db->log );

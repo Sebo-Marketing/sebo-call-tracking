@@ -380,7 +380,7 @@ function sebo_ct_process_call( array $payload, bool $validate = false, ?int $blo
 	// Only qualified leads count: keep the call until GHL says it qualified.
 	$others = '1' === (string) $site['send_others'];
 	if ( 'qualified' === $count && ( ! $others || ! $destinations ) ) {
-		$held['event'] = sebo_ct_event_name( $site['qualified_event'], 'qualified_lead' );
+		$held['event'] = sebo_ct_event_name( $site['qualified_event'], 'qualify_lead' );
 		return $log( 'held', $held );
 	}
 

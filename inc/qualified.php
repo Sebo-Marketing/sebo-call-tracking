@@ -5,7 +5,7 @@
  * For sites where qualified leads are what counts.
  * A GHL workflow fires when a contact is marked qualified (for example when
  * the tag "qualified-lead" is added, by a person or by the lead labeler) and
- * posts the contact here. The plugin then sends a qualified_lead event:
+ * posts the contact here. The plugin then sends a qualify_lead event:
  *
  * - For someone who called or filled out a form (inc/forms.php), whichever
  *   came first: dated back to it and attached to the visit recorded then, so
@@ -185,7 +185,7 @@ function sebo_ct_process_qualified( array $payload, bool $validate = false, ?int
 	}
 
 	$site       = sebo_ct_site_settings( $blog_id );
-	$event_name = sebo_ct_event_name( $site['qualified_event'], 'qualified_lead' );
+	$event_name = sebo_ct_event_name( $site['qualified_event'], 'qualify_lead' );
 	$credit     = sebo_ct_credit( sebo_ct_contact_rows( $blog_id, $contact['contact_id'] ), microtime( true ) );
 	$sessions   = null;
 	$for_ads    = null;
